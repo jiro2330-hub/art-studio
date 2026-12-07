@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>AI 아트 스튜디오</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="아트 스튜디오" />
+  <meta name="theme-color" content="#f2f2f7" />
+  <link rel="stylesheet" href="app.css" />
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    input[type="text"] { user-select: text; -webkit-user-select: text; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", sans-serif;
+      background: #f2f2f7; color: #1c1c1e; overscroll-behavior: none;
+    }
+    body { height: 100dvh; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    #canvasViewport {
+      touch-action: none;
+      background-image: radial-gradient(rgba(0,0,0,0.06) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    #drawCanvas { touch-action: none; cursor: crosshair; }
+
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none;
+      background: rgba(120, 120, 128, 0.22); height: 5px; border-radius: 999px; outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%;
+      background: #ffffff; border: 0.5px solid rgba(0,0,0,0.12); box-shadow: 0 2px 6px rgba(0,0,0,0.22); cursor: pointer;
+    }
+
+    .glass-bar {
+      background: rgba(255, 255, 255, 0.86);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.7);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+    }
+    .compare-handle { box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35); }
+
+    .tool-btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 10px;
+      font-size: 0.8125rem; font-weight: 500; background: rgba(120, 120, 128, 0.1); color: #1c1c1e;
+      transition: all 0.15s ease; white-space: nowrap; flex-shrink: 0;
+    }
+    .tool-btn:hover { background: rgba(120, 120, 128, 0.18); }
+    .tool-btn:active { transform: scale(0.96); }
+    .tool-btn.active { background: #007aff; color: #ffffff; }
+    .tool-btn.active-green { background: #34c759; color: #ffffff; }
+    .tool-btn.active-orange { background: #ff9500; color: #ffffff; }
+    .tool-btn.active-purple { background: #af52de; color: #ffffff; }
+    .tool-btn:disabled { opacity: 0.38; pointer-events: none; }
+
+    .hidden { display: none !important; }
+    .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: rgba(120,120,128,0.14); }
+    .seg > button { padding: 6px 10px; border-radius: 7px; font-size: 0.75rem; font-weight: 500; color: #3a3a3c; white-space: nowrap; }
+    .seg > button.on { background: #fff; color: #1c1c1e; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.14); }
+    .seg-green { background: rgba(16,185,129,0.18); }
+    .seg-green > button { color: rgba(6,78,59,0.75); }
+    .seg-green > button.on { color: #065f46; }
+
+    .swatch { width: 24px; height: 24px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.2); flex-shrink: 0; transition: transform 0.12s; }
+    .swatch.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #007aff; }
+
+    .style-thumb { width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; object-fit: cover; background: #e5e5ea; display: block; }
+
+    @media (max-width: 820px) {
+      #styleSidebar { position: fixed; right: 0; top: calc(56px + env(safe-area-inset-top)); bottom: 0; z-index: 40; box-shadow: -8px 0 24px rgba(0,0,0,0.16); }
+    }
+  </style>
+</head>
+<body class="flex flex-col w-screen overflow-hidden">
+
+  <input type="file" id="photoInput" accept="image/*" class="hidden" />
+  <input type="file" id="styleInput" accept="image/*" class="hidden" />
+
+  <!-- 1. 상단 메인 툴바 -->
+  <header class="h-14 bg-white/90 backdrop-blur-md border-b border-black/10 flex items-center px-3 gap-2 z-30 shrink-0">
+    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar w-full py-1">
+      <button id="btnGallery" class="tool-btn" title="내 갤러리">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>내 갤러리</span>
+      </button>
+      <button id="btnUpload" class="tool-btn" title="사진 촬영 또는 불러오기">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        <span>사진/촬영</span>
+      </button>
+      <button id="btnSamples" class="tool-btn" title="기본 샘플 사진">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        <span>샘플 사진</span>
+      </button>
+
+      <div class="w-px h-6 bg-black/10 mx-0.5 shrink-0"></div>
+
+      <button id="btnUndo" class="tool-btn px-2.5" title="실행 취소" disabled>
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+      </button>
+      <button id="btnRedo" class="tool-btn px-2.5" title="다시 실행" disabled>
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
+      </button>
+      <button id="btnPencilOnly" class="tool-btn" title="애플 펜슬 전용 그리기 모드">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+        <span id="pencilOnlyLabel">손가락 허용</span>
+      </button>
+      <button id="btnClearDraw" class="tool-btn text-red-600" title="그린 선 모두 지우기">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span id="clearDrawLabel">선 지우기</span>
+      </button>
+
+      <div class="w-px h-6 bg-black/10 mx-0.5 shrink-0"></div>
+
+      <button id="btnOutline" class="tool-btn" title="사진으로 밑그림(초안) 만들기">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 20c4-4 6-12 10-12s2 8 6 4"/></svg>
+        <span>초안 모드</span>
+      </button>
+      <button id="btnBgMode" class="tool-btn" title="배경(사진·화풍·밑그림) 보임 / 흐리게 / 숨김 — 누를 때마다 바뀜">
+        <svg id="iconEyeOpen" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg id="iconEyeClosed" class="hidden w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+        <span id="bgModeLabel">배경 보임</span>
+      </button>
+      <button id="btnGrid" class="tool-btn" title="격자 표시 (누를 때마다 바뀜)">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/></svg>
+        <span id="gridLabel">격자 끔</span>
+      </button>
+      <button id="btnCompare" class="tool-btn" title="원본과 변환 결과 좌우 비교" disabled>
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+        <span>원본 비교</span>
+      </button>
+      <button id="btnSidebar" class="tool-btn active" title="화풍 패널 표시/숨김">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+        <span>화풍 패널</span>
+      </button>
+
+      <div class="flex-1 min-w-[8px]"></div>
+
+      <button id="btnSaveProject" class="tool-btn" title="내 갤러리에 저장">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        <span>임시 저장</span>
+      </button>
+      <button id="btnExportPNG" class="tool-btn bg-blue-600 text-white hover:bg-blue-700" title="완성된 그림 저장/공유">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>그림 저장</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 2. 초안 모드 컨트롤 바 -->
+  <div id="outlineBar" class="hidden bg-emerald-50/95 border-b border-emerald-200 px-4 py-2 flex items-center gap-4 text-xs z-20 shrink-0 overflow-x-auto no-scrollbar">
+    <div class="flex items-center gap-2 shrink-0">
+      <span class="font-semibold text-emerald-900">단계</span>
+      <div id="draftStageSeg" class="seg seg-green">
+        <button data-stage="shape">1 형태</button>
+        <button data-stage="line" class="on">2 윤곽선</button>
+        <button data-stage="value">3 명암</button>
+        <button data-stage="color">4 색 영역</button>
+      </div>
+    </div>
+
+    <div id="lineTypeSeg" class="seg seg-green shrink-0">
+      <button data-type="pencil" class="on">연필</button>
+      <button data-type="ink">잉크</button>
+    </div>
+
+    <div class="flex items-center gap-2 shrink-0">
+      <span id="outlineIntensityLabel" class="font-medium text-emerald-900">선 강도</span>
+      <input type="range" id="outlineIntensity" min="20" max="100" value="55" class="w-24" />
+      <span id="outlineIntensityVal" class="font-mono text-emerald-800 w-8">55%</span>
+    </div>
+
+    <div class="flex items-center gap-2 shrink-0">
+      <span class="font-medium text-emerald-900">밑그림 투명도</span>
+      <input type="range" id="outlineOpacity" min="10" max="100" value="35" class="w-24" />
+      <span id="outlineOpacityVal" class="font-mono text-emerald-800 w-8">35%</span>
+    </div>
+
+    <label class="inline-flex items-center gap-2 cursor-pointer font-medium text-emerald-950 shrink-0">
+      <input type="checkbox" id="chkReference" class="w-4 h-4 accent-emerald-600 rounded" />
+      <span>참고 사진</span>
+    </label>
+
+    <label class="inline-flex items-center gap-2 cursor-pointer font-medium text-emerald-950 shrink-0">
+      <input type="checkbox" id="chkExcludeOutline" checked class="w-4 h-4 accent-emerald-600 rounded" />
+      <span>내 그림만 저장 (밑그림 제외)</span>
+    </label>
+  </div>
+
+  <!-- 3. 메인 작업실 -->
+  <div class="flex flex-1 overflow-hidden relative">
+
+    <main id="canvasViewport" class="flex-1 relative overflow-hidden flex items-center justify-center">
+      <div id="canvasStage" class="relative bg-white rounded-lg shadow-xl overflow-hidden origin-center" style="width: 720px; height: 540px;">
+        <canvas id="bgCanvas" class="absolute inset-0 w-full h-full block"></canvas>
+        <canvas id="drawCanvas" class="absolute inset-0 w-full h-full block"></canvas>
+        <canvas id="strokeCanvas" class="hidden absolute inset-0 w-full h-full block pointer-events-none"></canvas>
+        <canvas id="gridCanvas" class="absolute inset-0 w-full h-full block pointer-events-none"></canvas>
+
+        <div id="compareOverlay" class="hidden absolute inset-0 z-20 cursor-ew-resize" style="touch-action: none;">
+          <div id="compareBeforeClip" class="absolute inset-y-0 left-0 overflow-hidden" style="width: 50%;">
+            <canvas id="compareBeforeCanvas" class="block h-full max-w-none"></canvas>
+          </div>
+          <div id="badgeOriginal" class="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/60 text-white text-xs font-semibold pointer-events-none">원본</div>
+          <div id="badgeTransformed" class="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/60 text-white text-xs font-semibold pointer-events-none">변환 결과</div>
+          <div id="compareDivider" class="absolute inset-y-0 w-0.5 bg-white shadow-md pointer-events-none" style="left: 50%;">
+            <div class="compare-handle absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white flex items-center justify-center text-gray-800">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M9 18l-6-6 6-6"/><path d="M15 6l6 6-6 6"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 참고 사진 미니뷰 (초안 모드) -->
+      <div id="referencePip" class="hidden absolute top-3 left-3 z-20 rounded-xl overflow-hidden shadow-lg border-2 border-white bg-white cursor-pointer" title="눌러서 크기 변경">
+        <canvas id="referenceCanvas" class="block" style="width: 220px;"></canvas>
+      </div>
+
+      <!-- 줌 컨트롤 -->
+      <div class="absolute right-3 top-3 z-20 glass-bar rounded-full px-2 py-1.5 flex items-center gap-1.5 text-xs font-semibold">
+        <button id="btnZoomOut" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-base">−</button>
+        <button id="btnZoomReset" class="px-2 py-1 rounded-full hover:bg-black/10 font-mono min-w-[52px] text-center" title="100% 원래 크기로">100%</button>
+        <button id="btnZoomIn" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-base">+</button>
+      </div>
+
+      <!-- 브러시 팔레트 -->
+      <div id="brushPalette" class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 glass-bar rounded-2xl px-3 py-2 flex items-center gap-2.5 max-w-[94%] overflow-x-auto no-scrollbar">
+        <div id="quickTools" class="flex items-center gap-1 bg-black/5 p-1 rounded-xl shrink-0"></div>
+        <button id="btnToolbox" class="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-black/5 text-gray-800 hover:bg-black/10 transition">🎨 도구함 ▾</button>
+
+        <div class="w-px h-6 bg-black/10 shrink-0"></div>
+
+        <div id="colorSwatches" class="flex items-center gap-1.5 shrink-0"></div>
+        <input type="color" id="customColorPicker" value="#1c1c1e" class="w-7 h-7 rounded-full border-0 bg-transparent cursor-pointer shrink-0" title="사용자 색상" />
+
+        <div class="w-px h-6 bg-black/10 shrink-0"></div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span class="text-[11px] text-gray-500 font-medium">사진 색</span>
+          <div id="photoSwatches" class="flex items-center gap-1.5"></div>
+        </div>
+
+        <div class="w-px h-6 bg-black/10 shrink-0"></div>
+
+        <div class="flex items-center gap-2 shrink-0 text-xs">
+          <span class="text-gray-500 font-medium">굵기</span>
+          <input type="range" id="brushSize" min="1" max="80" value="3" class="w-16" />
+          <span id="brushSizeVal" class="font-mono w-5 text-gray-700">5</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0 text-xs">
+          <span class="text-gray-500 font-medium">투명도</span>
+          <input type="range" id="brushOpacity" min="10" max="100" value="100" class="w-16" />
+        </div>
+      </div>
+
+      <!-- 도구함 (붓·미술 도구 전체) -->
+      <div id="toolboxPanel" class="hidden absolute bottom-20 left-1/2 -translate-x-1/2 z-30 glass-bar rounded-2xl w-[560px] max-w-[94%] max-h-[70%] flex flex-col overflow-hidden">
+        <div class="px-4 py-2.5 flex items-center justify-between border-b border-black/10 shrink-0">
+          <div class="text-sm font-bold">도구함 <span class="text-[11px] font-medium text-gray-500 ml-1">견본은 지금 고른 색으로 그려집니다</span></div>
+          <button id="closeToolbox" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-gray-500">✕</button>
+        </div>
+        <div id="toolboxBody" class="p-3 overflow-y-auto space-y-3"></div>
+      </div>
+
+      <!-- 처리 중 오버레이 -->
+      <div id="processingOverlay" class="hidden absolute inset-0 z-30 bg-black/40 backdrop-blur-sm flex items-center justify-center">
+        <div class="bg-white/95 rounded-2xl p-6 w-72 shadow-2xl text-center space-y-3">
+          <div class="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
+          <div id="processingTitle" class="font-semibold text-sm text-gray-900">화풍 변환 중...</div>
+          <div class="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+            <div id="processingBar" class="h-full bg-blue-600 transition-all duration-150" style="width: 0%;"></div>
+          </div>
+          <div id="processingPercent" class="text-xs font-mono text-gray-500">0%</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 우측 화풍 사이드바 -->
+    <aside id="styleSidebar" class="w-[330px] bg-white border-l border-black/10 flex flex-col shrink-0 z-20">
+      <div class="px-3 pt-3 pb-2 border-b border-black/10 space-y-2 shrink-0">
+        <div id="engineSeg" class="seg w-full">
+          <button data-engine="ai" class="on flex-1">AI 화풍 (신경망)</button>
+          <button data-engine="filter" class="flex-1">빠른 필터</button>
+        </div>
+        <div id="engineHint" class="text-[11px] text-gray-500 leading-snug">기기 안에서 AI가 사진을 다시 그립니다. 처음 한 번 모델(약 12MB)을 불러옵니다.</div>
+      </div>
+
+      <div id="categoryTabs" class="flex items-center gap-1.5 px-3 py-2.5 border-b border-black/10 overflow-x-auto no-scrollbar shrink-0"></div>
+
+      <div id="styleGrid" class="flex-1 overflow-y-auto p-3 grid grid-cols-2 gap-2.5 content-start bg-[#f8f8fa]"></div>
+
+      <div class="p-3.5 border-t border-black/10 bg-white space-y-3 shrink-0">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-gray-700">화풍 강도</span>
+            <span id="strengthVal" class="font-mono font-bold text-blue-600">60%</span>
+          </div>
+          <input type="range" id="strengthSlider" min="10" max="100" value="60" class="w-full" />
+          <div class="flex justify-between text-[11px] text-gray-400">
+            <span>원본 유지</span>
+            <span>화풍 극대화</span>
+          </div>
+        </div>
+
+        <div id="qualityRow" class="flex items-center justify-between text-xs">
+          <span class="font-semibold text-gray-700">AI 해상도</span>
+          <div id="qualitySeg" class="seg">
+            <button data-q="384">빠름</button>
+            <button data-q="512" class="on">보통</button>
+            <button data-q="768">고화질</button>
+          </div>
+        </div>
+
+        <div class="flex gap-2">
+          <button id="btnRestoreOriginal" class="px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-gray-100 text-gray-700 hover:bg-gray-200 transition shrink-0">원본</button>
+          <button id="btnApplyStyle" class="flex-1 py-2.5 px-3 rounded-xl text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 active:scale-[0.98] transition flex items-center justify-center gap-1.5 shadow-sm">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+            <span id="applyBtnText">화풍 입히기</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 샘플 사진 모달 -->
+  <div id="sampleModal" class="hidden fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-bold">테스트용 기본 샘플 사진 선택</h2>
+        <button id="closeSampleModal" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500">✕</button>
+      </div>
+      <div id="sampleList" class="grid grid-cols-3 gap-3"></div>
+    </div>
+  </div>
+
+  <!-- 내 갤러리 모달 -->
+  <div id="galleryModal" class="hidden fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-black/10 flex items-center justify-between">
+        <h2 id="galleryTitle" class="text-base font-bold">내 갤러리 (0)</h2>
+        <div class="flex items-center gap-2">
+          <button id="btnNewWork" class="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700">+ 새 작업</button>
+          <button id="closeGalleryModal" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500">✕</button>
+        </div>
+      </div>
+      <div id="galleryGrid" class="p-5 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-4 flex-1 bg-[#f8f8fa]"></div>
+    </div>
+  </div>
+
+  <!-- 이름 변경 모달 -->
+  <div id="renameModal" class="hidden fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+      <h3 class="text-base font-bold">작품 이름 변경</h3>
+      <input type="text" id="renameInput" class="w-full px-3 py-2 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="작품 이름을 입력하세요" />
+      <div class="flex justify-end gap-2">
+        <button id="cancelRename" class="px-4 py-2 rounded-xl text-sm bg-gray-100 text-gray-700">취소</button>
+        <button id="confirmRename" class="px-4 py-2 rounded-xl text-sm bg-blue-600 text-white font-semibold">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 확인 모달 (confirm 대체) -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+      <h3 id="confirmTitle" class="text-base font-bold">확인</h3>
+      <p id="confirmBody" class="text-sm text-gray-600"></p>
+      <div class="flex justify-end gap-2">
+        <button id="confirmNo" class="px-4 py-2 rounded-xl text-sm bg-gray-100 text-gray-700">취소</button>
+        <button id="confirmYes" class="px-4 py-2 rounded-xl text-sm bg-red-600 text-white font-semibold">삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-gray-900/90 text-white text-xs font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <script src="app.js"></script>
+  <script src="brushes.js"></script>
+</body>
+</html>

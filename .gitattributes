@@ -1,2 +1,5 @@
-# Auto detect text files and perform LF normalization
 * text=auto
+# 모델 가중치·이미지는 바이너리로 취급 (줄바꿈 변환 방지)
+models/** binary
+*.png binary
+*.bat text eol=crlf
