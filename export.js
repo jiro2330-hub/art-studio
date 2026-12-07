@@ -22,7 +22,7 @@ async function exportPNG(transparent) {
   let c;
   if (transparent) {
     c = document.createElement('canvas'); c.width = state.canvasW; c.height = state.canvasH;
-    compositeLayers(c.getContext('2d'));
+    compositeLayers(ctx2d(c));
   } else c = createMergedCanvas(true);
   const blob = await new Promise(r => c.toBlob(r, 'image/png'));
   if (await deliverBlob(blob, stampName('png'), '내 그림')) showToast(transparent ? '배경 없이 내 그림만 투명 PNG로 저장했습니다.' : 'PNG 이미지로 저장했습니다.');
@@ -137,7 +137,7 @@ function initExport() {
 
 /* ---------- 예측 입력: 펜이 곧 갈 곳을 미리 옅게 그려 지연감을 줄임 ---------- */
 const predictCanvas = document.getElementById('predictCanvas');
-const predictCtx = predictCanvas.getContext('2d');
+const predictCtx = ctx2d(predictCanvas);
 function drawPrediction(e) {
   if (!e.getPredictedEvents) return;
   const pred = e.getPredictedEvents();
@@ -150,7 +150,7 @@ function drawPrediction(e) {
   if (!from) return;
   predictCtx.save();
   predictCtx.globalAlpha = 0.45;
-  predictCtx.strokeStyle = state.color;
+  predictCtx.strokeStyle = cssColor(state.color);
   predictCtx.lineCap = 'round'; predictCtx.lineJoin = 'round';
   predictCtx.lineWidth = Math.max(1, brushSize() * (0.4 + normPressure(ink.info)) * 0.8);
   predictCtx.beginPath();

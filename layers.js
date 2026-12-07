@@ -13,7 +13,7 @@ function makeLayer(name) {
   const c = document.createElement('canvas');
   c.width = state.canvasW; c.height = state.canvasH;
   c.className = 'absolute inset-0 w-full h-full block pointer-events-none';
-  return { id: `L${layerSeq++}`, name: name || `레이어 ${layerSeq - 1}`, canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }), visible: true, opacity: 1, blend: 'normal', alphaLock: false };
+  return { id: `L${layerSeq++}`, name: name || `레이어 ${layerSeq - 1}`, canvas: c, ctx: ctx2d(c, true), visible: true, opacity: 1, blend: 'normal', alphaLock: false };
 }
 function activeLayer() { return state.layers[state.activeLayer]; }
 function applyLayerStyle(L) {
@@ -125,45 +125,74 @@ function renderLayerPanel() {
   $('layerDelete').disabled = state.layers.length <= 1;
 }
 
+/* 레이어 구조 변경도 실행 취소 가능 (추가·복제·삭제·순서·합치기) */
+function pushStructUndo(entry) {
+  entry.struct = true;
+  state.undoStack.push(entry);
+  if (state.undoStack.length > UNDO_MAX) state.undoStack.shift();
+  state.redoStack = [];
+  updateUndoButtons();
+  timelapseCapture();
+}
+function insertLayerAt(L, idx) { state.layers.splice(idx, 0, L); rebuildLayerDom(); setActiveLayer(idx); }
+function removeLayerAt(idx) { state.layers.splice(idx, 1); rebuildLayerDom(); setActiveLayer(Math.min(idx, state.layers.length - 1)); }
+// dir: 'undo' | 'redo'
+function applyStruct(it, dir) {
+  const back = dir === 'undo';
+  if (it.kind === 'add') { back ? removeLayerAt(it.index) : insertLayerAt(it.layer, it.index); }
+  else if (it.kind === 'delete') { back ? insertLayerAt(it.layer, it.index) : removeLayerAt(it.index); }
+  else if (it.kind === 'move') {
+    const [a, b] = back ? [it.to, it.from] : [it.from, it.to];
+    [state.layers[a], state.layers[b]] = [state.layers[b], state.layers[a]];
+    rebuildLayerDom(); setActiveLayer(b);
+  } else if (it.kind === 'merge') {
+    if (back) {
+      it.below.ctx.putImageData(it.belowBefore, 0, 0);
+      insertLayerAt(it.top, it.index);
+    } else {
+      it.below.ctx.putImageData(it.belowAfter, 0, 0);
+      removeLayerAt(it.index);
+      setActiveLayer(it.index - 1);
+    }
+  }
+  renderLayerPanel();
+}
+
 function addLayer(dupFrom) {
   if (state.layers.length >= LAYER_MAX) { showToast(`레이어는 ${LAYER_MAX}개까지 만들 수 있습니다 (iPad 메모리 보호)`); return; }
   const L = makeLayer(dupFrom ? `${dupFrom.name} 복사` : null);
   if (dupFrom) { L.ctx.drawImage(dupFrom.canvas, 0, 0); L.opacity = dupFrom.opacity; L.blend = dupFrom.blend; }
-  state.layers.splice(state.activeLayer + 1, 0, L);
-  rebuildLayerDom();
-  setActiveLayer(state.activeLayer + 1);
-  timelapseCapture();
+  const idx = state.activeLayer + 1;
+  insertLayerAt(L, idx);
+  pushStructUndo({ kind: 'add', layer: L, index: idx });
 }
 function moveLayer(dir) {
   const i = state.activeLayer, j = i + dir;
   if (j < 0 || j >= state.layers.length) return;
   [state.layers[i], state.layers[j]] = [state.layers[j], state.layers[i]];
-  rebuildLayerDom(); setActiveLayer(j); timelapseCapture();
+  rebuildLayerDom(); setActiveLayer(j);
+  pushStructUndo({ kind: 'move', from: i, to: j });
 }
-async function deleteLayer() {
+function deleteLayer() {
   if (state.layers.length <= 1) return;
-  const L = activeLayer();
-  if (!(await askConfirm('레이어 삭제', `'${L.name}'을(를) 지울까요? 레이어 삭제는 실행 취소할 수 없습니다.`))) return;
-  state.layers.splice(state.activeLayer, 1);
-  state.undoStack = state.undoStack.filter(u => u.layer !== L);
-  state.redoStack = state.redoStack.filter(u => u.layer !== L);
-  updateUndoButtons();
-  rebuildLayerDom(); setActiveLayer(Math.min(state.activeLayer, state.layers.length - 1)); timelapseCapture();
+  const idx = state.activeLayer, L = activeLayer();
+  removeLayerAt(idx);
+  pushStructUndo({ kind: 'delete', layer: L, index: idx });
+  showToast(`'${L.name}'을(를) 지웠습니다. 실행 취소(두 손가락 탭)로 되돌릴 수 있습니다.`, 2600);
 }
-async function mergeDown() {
+function mergeDown() {
   const i = state.activeLayer; if (i <= 0) return;
   const top = state.layers[i], below = state.layers[i - 1];
-  if (!(await askConfirm('아래 레이어와 합치기', `'${top.name}'을(를) '${below.name}'에 합칩니다. 합치기는 실행 취소할 수 없습니다.`, '합치기'))) return;
+  const belowBefore = below.ctx.getImageData(0, 0, state.canvasW, state.canvasH);
   below.ctx.save();
   below.ctx.globalAlpha = top.visible ? top.opacity : 0;
   below.ctx.globalCompositeOperation = top.blend === 'normal' ? 'source-over' : top.blend;
   below.ctx.drawImage(top.canvas, 0, 0);
   below.ctx.restore();
-  state.layers.splice(i, 1);
-  state.undoStack = state.undoStack.filter(u => u.layer !== top && u.layer !== below);
-  state.redoStack = state.redoStack.filter(u => u.layer !== top && u.layer !== below);
-  updateUndoButtons();
-  rebuildLayerDom(); setActiveLayer(i - 1);
+  const belowAfter = below.ctx.getImageData(0, 0, state.canvasW, state.canvasH);
+  removeLayerAt(i); setActiveLayer(i - 1);
+  pushStructUndo({ kind: 'merge', top, below, index: i, belowBefore, belowAfter });
+  showToast(`'${top.name}'을(를) '${below.name}'에 합쳤습니다. 실행 취소로 되돌릴 수 있습니다.`, 2600);
 }
 function renameLayer() {
   const L = activeLayer();

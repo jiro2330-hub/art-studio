@@ -30,6 +30,24 @@ function hsvToRgb(h, s, v) {
 }
 function hsvToHex(h, s, v) { return rgbToHex(hsvToRgb(h, s, v)); }
 
+/* ---------- 넓은 색 영역 (Display P3) ----------
+   P3 모드에서는 앱의 '작업 색' 숫자를 P3 좌표로 다룬다. 화면·붓에 칠할 때는 color(display-p3 …)로 넘김.
+   sRGB로 정의된 색(자연색 팔레트·기본 견본·사진 색)은 고를 때 P3 좌표로 변환해 같은 색으로 보이게 함 */
+const M_SRGB_TO_P3 = [[0.8224621, 0.1775380, 0.0000000], [0.0331941, 0.9668058, 0.0000000], [0.0170827, 0.0723974, 0.9105199]];
+const M_P3_TO_SRGB = [[1.2249401, -0.2249404, 0.0000000], [-0.0420569, 1.0420571, 0.0000000], [-0.0196376, -0.0786361, 1.0982735]];
+function convertHexSpace(hex, toP3) {
+  const lin = hexToRgbArr(hex).map(srgbToLinear); // P3도 sRGB와 같은 감마 곡선을 씀
+  const M = toP3 ? M_SRGB_TO_P3 : M_P3_TO_SRGB;
+  return rgbToHex(M.map(row => linearToSrgb(row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2])));
+}
+function srgbToWork(hex) { return WIDE ? convertHexSpace(hex, true) : hex; }
+function cssRGBA(r, g, b, a) {
+  if (!WIDE) return `rgba(${r},${g},${b},${a})`;
+  return `color(display-p3 ${(r / 255).toFixed(4)} ${(g / 255).toFixed(4)} ${(b / 255).toFixed(4)} / ${a})`;
+}
+// 작업 색(hex)을 화면·캔버스에 쓸 CSS 색으로
+function cssColor(hex, a = 1) { const [r, g, b] = hexToRgbArr(hex); return cssRGBA(r, g, b, a); }
+
 // OKLab: 사람 눈에 고르게 보이는 색 공간 — 중간색을 물감 섞듯 자연스럽게
 function srgbToLinear(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
 function linearToSrgb(c) { const v = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; return Math.round(Math.min(1, Math.max(0, v)) * 255); }
@@ -97,6 +115,7 @@ function saveColorState() {
 /* 색 바꾸기 — 앱 전체에서 이 함수 하나로 */
 function setColor(hex, opts = {}) {
   hex = rgbToHex(hexToRgbArr(hex));
+  if (opts.srgb) hex = srgbToWork(hex);
   if (colorState.slot === 'sub' && !opts.forceMain) {
     colorState.sub = hex;
   } else {
@@ -135,10 +154,10 @@ function swapColors() {
 
 function updateActiveColorChips() {
   const chip = $('activeColorBtn');
-  if (chip) { chip.style.background = state.color; chip.dataset.sub = colorState.sub; $('activeSubChip').style.background = colorState.sub; }
+  if (chip) { chip.style.background = cssColor(state.color); chip.dataset.sub = colorState.sub; $('activeSubChip').style.background = cssColor(colorState.sub); }
   const m = $('cpMain'), s = $('cpSub');
   if (m) {
-    m.style.background = state.color; s.style.background = colorState.sub;
+    m.style.background = cssColor(state.color); s.style.background = cssColor(colorState.sub);
     m.classList.toggle('ring-2', colorState.slot === 'main'); s.classList.toggle('ring-2', colorState.slot === 'sub');
     $('cpHex').value = activeHex().toUpperCase();
   }
@@ -162,7 +181,7 @@ function renderColorPanel(onlyUpdate) {
 /* 디스크: 바깥 색상 고리 + 안쪽 채도·명도 사각형 (터치하기 쉬운 크기) */
 const DISC = { size: 280, ringOuter: 138, ringInner: 112, sq: 150 };
 function drawDisc() {
-  const c = $('cpDisc'), ctx = c.getContext('2d');
+  const c = $('cpDisc'), ctx = ctx2d(c);
   const S = DISC.size, cx = S / 2, cy = S / 2;
   const dpr = 2;
   if (c.width !== S * dpr) { c.width = c.height = S * dpr; }
@@ -171,7 +190,7 @@ function drawDisc() {
   // 색상 고리
   for (let a = 0; a < 360; a += 1) {
     ctx.beginPath();
-    ctx.strokeStyle = `hsl(${a},100%,50%)`;
+    ctx.strokeStyle = WIDE ? cssColor(hsvToHex(a, 1, 1)) : `hsl(${a},100%,50%)`;
     ctx.lineWidth = DISC.ringOuter - DISC.ringInner;
     const r = (DISC.ringOuter + DISC.ringInner) / 2;
     ctx.arc(cx, cy, r, (a - 90.6) * Math.PI / 180, (a - 89.2) * Math.PI / 180);
@@ -180,7 +199,7 @@ function drawDisc() {
   // 채도(가로)·명도(세로) 사각형
   const { h, s, v } = colorState.hsv;
   const x0 = cx - DISC.sq / 2, y0 = cy - DISC.sq / 2;
-  ctx.fillStyle = hsvToHex(h, 1, 1); ctx.fillRect(x0, y0, DISC.sq, DISC.sq);
+  ctx.fillStyle = cssColor(hsvToHex(h, 1, 1)); ctx.fillRect(x0, y0, DISC.sq, DISC.sq);
   let g = ctx.createLinearGradient(x0, 0, x0 + DISC.sq, 0); g.addColorStop(0, '#fff'); g.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = g; ctx.fillRect(x0, y0, DISC.sq, DISC.sq);
   g = ctx.createLinearGradient(0, y0, 0, y0 + DISC.sq); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, '#000');
@@ -191,7 +210,7 @@ function drawDisc() {
   reticle(ctx, x0 + s * DISC.sq, y0 + (1 - v) * DISC.sq, hsvToHex(h, s, v), 10);
 }
 function reticle(ctx, x, y, fill, r) {
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = cssColor(fill); ctx.fill();
   ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
   ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.arc(x, y, r + 1.5, 0, Math.PI * 2); ctx.stroke();
 }
@@ -263,11 +282,11 @@ function syncSliders() {
   const rgb = hexToRgbArr(activeHex());
   const bgs = {
     H: 'linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)',
-    S: `linear-gradient(to right,${hsvToHex(h, 0, v)},${hsvToHex(h, 1, v)})`,
-    B: `linear-gradient(to right,#000,${hsvToHex(h, s, 1)})`,
-    R: `linear-gradient(to right,rgb(0,${rgb[1]},${rgb[2]}),rgb(255,${rgb[1]},${rgb[2]}))`,
-    G: `linear-gradient(to right,rgb(${rgb[0]},0,${rgb[2]}),rgb(${rgb[0]},255,${rgb[2]}))`,
-    Bl: `linear-gradient(to right,rgb(${rgb[0]},${rgb[1]},0),rgb(${rgb[0]},${rgb[1]},255))`
+    S: `linear-gradient(to right,${cssColor(hsvToHex(h, 0, v))},${cssColor(hsvToHex(h, 1, v))})`,
+    B: `linear-gradient(to right,#000,${cssColor(hsvToHex(h, s, 1))})`,
+    R: `linear-gradient(to right,${cssRGBA(0, rgb[1], rgb[2], 1)},${cssRGBA(255, rgb[1], rgb[2], 1)})`,
+    G: `linear-gradient(to right,${cssRGBA(rgb[0], 0, rgb[2], 1)},${cssRGBA(rgb[0], 255, rgb[2], 1)})`,
+    Bl: `linear-gradient(to right,${cssRGBA(rgb[0], rgb[1], 0, 1)},${cssRGBA(rgb[0], rgb[1], 255, 1)})`
   };
   SLIDERS.forEach(sl => {
     const v0 = Math.round(sl.get());
@@ -288,7 +307,7 @@ const HARMONIES = {
 };
 let harmonyImg = { v: -1, data: null };
 function drawHarmony() {
-  const c = $('cpHarmony'), ctx = c.getContext('2d');
+  const c = $('cpHarmony'), ctx = ctx2d(c);
   const S = c.width, R = S / 2 - 6, cx = S / 2;
   const { h, s, v } = colorState.hsv;
   if (harmonyImg.v !== v) {
@@ -314,7 +333,7 @@ function drawHarmony() {
   list.forEach((hex, i) => {
     const b = document.createElement('button');
     b.className = 'flex-1 h-10 rounded-lg border border-black/10';
-    b.style.background = hex; b.title = hex;
+    b.style.background = cssColor(hex); b.title = hex;
     b.onclick = () => setColor(hex);
     if (i === 0) b.style.boxShadow = '0 0 0 2px #fff, 0 0 0 4px #007aff';
     sw.appendChild(b);
@@ -358,7 +377,7 @@ function drawMixGrid() {
     const b = document.createElement('button');
     const corner = (x === 0 || x === MIX_N - 1) && (y === 0 || y === MIX_N - 1);
     b.className = 'aspect-square rounded-md border border-black/10' + (corner ? ' ring-2 ring-offset-1 ring-gray-400' : '');
-    b.style.background = hex; b.title = corner ? '모서리 색: 길게 누르거나 아래 버튼으로 바꾸기' : hex;
+    b.style.background = cssColor(hex); b.title = corner ? '모서리 색: 길게 누르거나 아래 버튼으로 바꾸기' : hex;
     b.onclick = () => setColor(hex);
     grid.appendChild(b);
   }
@@ -372,14 +391,14 @@ function bindMix() {
   });
 }
 function syncMixCornerButtons() {
-  document.querySelectorAll('#cpMixCorners button span').forEach(s => { s.style.background = colorState.corners[Number(s.parentElement.dataset.c)]; });
+  document.querySelectorAll('#cpMixCorners button span').forEach(s => { s.style.background = cssColor(colorState.corners[Number(s.parentElement.dataset.c)]); });
 }
 
 /* 팔레트 */
 function renderPalettes() {
   const wrap = $('cpTab_palettes');
   wrap.innerHTML = '';
-  const mk = (name, colors, editable) => {
+  const mk = (name, colors, editable, isSrgb) => {
     const sec = document.createElement('div');
     sec.className = 'space-y-1.5';
     const head = document.createElement('div');
@@ -410,18 +429,18 @@ function renderPalettes() {
     colors.forEach(hex => {
       const b = document.createElement('button');
       b.className = 'aspect-square rounded-md border border-black/15 relative';
-      b.style.background = hex; b.title = hex;
+      b.style.background = isSrgb ? hex : cssColor(hex); b.title = hex;
       if (editable && colorState.editPalette) {
         b.innerHTML = '<span class="absolute inset-0 flex items-center justify-center text-white text-xs font-bold" style="text-shadow:0 0 3px #000">✕</span>';
         b.onclick = () => { colorState.myPalette = colorState.myPalette.filter(x => x !== hex); saveColorState(); renderPalettes(); };
-      } else b.onclick = () => setColor(hex);
+      } else b.onclick = () => setColor(hex, { srgb: !!isSrgb });
       row.appendChild(b);
     });
     sec.appendChild(row);
     wrap.appendChild(sec);
   };
   mk('내 팔레트', colorState.myPalette, true);
-  NATURE_PALETTES.forEach(p => mk(p.name, p.colors, false));
+  NATURE_PALETTES.forEach(p => mk(p.name, p.colors, false, true));
 }
 
 function renderHistory() {
@@ -432,7 +451,7 @@ function renderHistory() {
   colorState.history.forEach(hex => {
     const b = document.createElement('button');
     b.className = 'w-6 h-6 rounded-md border border-black/15 shrink-0';
-    b.style.background = hex; b.title = hex;
+    b.style.background = cssColor(hex); b.title = hex;
     b.onclick = () => setColor(hex);
     wrap.appendChild(b);
   });
@@ -450,7 +469,41 @@ function openColorPanel(toggle = true) {
   }
 }
 
+/* P3 모드 켜기/끄기: 캔버스 색 공간은 만들 때 정해지므로, 작업을 임시 저장하고 앱을 다시 연다 */
+async function toggleWideGamut(on) {
+  if (on && !p3Supported()) { showToast('이 기기·브라우저는 넓은 색 영역(P3)을 지원하지 않습니다.', 3000); $('cpWide').checked = false; return; }
+  const ok = await askConfirm('넓은 색 영역 (Display P3)', on
+    ? 'P3를 켜면 iPad 화면이 낼 수 있는 더 선명한 색(진한 초록·청록·빨강 등)을 쓸 수 있습니다. 적용하려면 지금 작업을 내 갤러리에 임시 저장한 뒤 앱을 다시 엽니다. (실행 취소 기록은 초기화됩니다)'
+    : 'P3를 끄면 일반 색 영역(sRGB)으로 돌아갑니다. P3에만 있는 아주 선명한 색은 가장 가까운 색으로 바뀝니다. 지금 작업을 임시 저장한 뒤 앱을 다시 엽니다.', on ? '켜고 다시 열기' : '끄고 다시 열기');
+  if (!ok) { $('cpWide').checked = WIDE; return; }
+  // 색 기록·내 팔레트를 새 색 공간 좌표로 바꿔 같은 색이 유지되게
+  const conv = (h) => convertHexSpace(h, on);
+  state.color = conv(state.color); colorState.sub = conv(colorState.sub);
+  colorState.history = colorState.history.map(conv); colorState.myPalette = colorState.myPalette.map(conv);
+  colorState.corners = colorState.corners.map(conv);
+  saveColorState();
+  state.wideGamut = on; saveSettings();
+  await saveCurrentProject();
+  try { localStorage.setItem('aas-reopen', state.currentProjectId || ''); } catch (_) {}
+  location.reload();
+}
+async function reopenAfterGamutSwitch() {
+  let id = null;
+  try { id = localStorage.getItem('aas-reopen'); localStorage.removeItem('aas-reopen'); } catch (_) {}
+  if (!id) return;
+  const p = (await GalleryDB.getAll()).find(x => x.id === id);
+  if (p) { await loadProjectFromGallery(p); showToast(WIDE ? '넓은 색 영역(P3)으로 다시 열었습니다.' : '일반 색 영역(sRGB)으로 다시 열었습니다.', 2600); }
+}
+
 function initColorSystem() {
+  const wide = $('cpWide');
+  if (wide) {
+    wide.checked = WIDE;
+    const supported = p3Supported();
+    $('cpWideInfo').textContent = supported ? (WIDE ? '켜짐 — 16진수 값은 P3 좌표입니다' : '이 기기는 지원합니다') : '이 기기·브라우저는 지원하지 않음';
+    if (!supported) wide.disabled = true;
+    wide.onchange = () => toggleWideGamut(wide.checked);
+  }
   loadColorState();
   const [r, g, b] = hexToRgbArr(state.color);
   colorState.hsv = rgbToHsv(r, g, b);

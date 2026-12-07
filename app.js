@@ -108,6 +108,25 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+/* 넓은 색 영역(Display P3): 지원 기기 + 설정이 켜져 있을 때만. 앱 시작 시 한 번 정해짐 */
+function p3Supported() {
+  try {
+    if (!window.matchMedia || !matchMedia('(color-gamut: p3)').matches) return false;
+    const x = document.createElement('canvas').getContext('2d', { colorSpace: 'display-p3' });
+    return !!x && (!x.getContextAttributes || x.getContextAttributes().colorSpace === 'display-p3');
+  } catch (_) { return false; }
+}
+const WIDE = (() => {
+  try { return !!JSON.parse(localStorage.getItem('aas-settings') || '{}').wideGamut && p3Supported(); } catch (_) { return false; }
+})();
+// 그림이 그려지는 캔버스는 이 함수로 만든다 (P3 모드면 넓은 색 영역)
+function ctx2d(c, willRead) {
+  const o = {};
+  if (willRead) o.willReadFrequently = true;
+  if (WIDE) o.colorSpace = 'display-p3';
+  return c.getContext('2d', o);
+}
 const bgCanvas = $('bgCanvas');
 const bgCtx = bgCanvas.getContext('2d');
 // 활성 레이어 (레이어를 바꾸면 이 두 값이 바뀜 — layers.js)
@@ -1276,12 +1295,14 @@ function recordChange(beforeFull, rect) {
 function resetUndo() { state.undoStack = []; state.redoStack = []; updateUndoButtons(); }
 function undo() {
   const it = state.undoStack.pop(); if (!it) return;
-  it.layer.ctx.putImageData(it.before, it.x, it.y);
+  if (it.struct) applyStruct(it, 'undo');
+  else it.layer.ctx.putImageData(it.before, it.x, it.y);
   state.redoStack.push(it); updateUndoButtons(); scheduleLayerThumbs(); timelapseCapture();
 }
 function redo() {
   const it = state.redoStack.pop(); if (!it) return;
-  it.layer.ctx.putImageData(it.after, it.x, it.y);
+  if (it.struct) applyStruct(it, 'redo');
+  else it.layer.ctx.putImageData(it.after, it.x, it.y);
   state.undoStack.push(it); updateUndoButtons(); scheduleLayerThumbs(); timelapseCapture();
 }
 function updateUndoButtons() {
@@ -1651,7 +1672,7 @@ const GalleryDB = {
 function createMergedCanvas(forExport = true) {
   const m = document.createElement('canvas');
   m.width = state.canvasW; m.height = state.canvasH;
-  const mctx = m.getContext('2d');
+  const mctx = ctx2d(m);
   paintBackground(mctx, forExport);
   compositeLayers(mctx);
   return m;
@@ -1676,7 +1697,7 @@ async function saveCurrentProject() {
       hasTransformed: state.hasTransformed,
       originalData: state.originalCanvas.toDataURL('image/jpeg', 0.9),
       transformedData: state.hasTransformed ? state.transformedCanvas.toDataURL('image/jpeg', 0.9) : null,
-      drawingData: (() => { const c = document.createElement('canvas'); c.width = state.canvasW; c.height = state.canvasH; compositeLayers(c.getContext('2d')); return c.toDataURL('image/png'); })(),
+      drawingData: (() => { const c = document.createElement('canvas'); c.width = state.canvasW; c.height = state.canvasH; compositeLayers(ctx2d(c)); return c.toDataURL('image/png'); })(),
       layers: serializeLayers(),
       thumbnail: thumb.toDataURL('image/jpeg', 0.78)
     });
@@ -1907,7 +1928,7 @@ function makeSwatch(hex) {
   b.title = hex;
   b.onclick = () => {
     colorState.slot = 'main';
-    setColor(hex);
+    setColor(hex, { srgb: true });
   };
   return b;
 }
@@ -1981,10 +2002,11 @@ function loadSettings() {
     if (saved.toolSizes) state.toolSizes = saved.toolSizes;
     if (saved.toolOpacity) state.toolOpacity = saved.toolOpacity;
     if (saved.recentTools) state.recentTools = saved.recentTools;
+    state.wideGamut = !!saved.wideGamut;
   } catch (_) { /* 저장소를 못 쓰는 환경이면 기본값 */ }
 }
 function saveSettings() {
-  try { localStorage.setItem('aas-settings', JSON.stringify({ pen: state.pen, ai: state.ai, aiMaxSide: state.aiMaxSide, toolSizes: state.toolSizes, toolOpacity: state.toolOpacity, recentTools: state.recentTools })); } catch (_) {}
+  try { localStorage.setItem('aas-settings', JSON.stringify({ pen: state.pen, ai: state.ai, aiMaxSide: state.aiMaxSide, toolSizes: state.toolSizes, toolOpacity: state.toolOpacity, recentTools: state.recentTools, wideGamut: !!state.wideGamut })); } catch (_) {}
 }
 
 function drawPenCurve(markIn) {
@@ -2329,4 +2351,5 @@ window.addEventListener('load', () => {
   setEngineMode('ai');
   loadSourceCanvas(generateSampleImage('landscape', 800, 600), true);
   buildThumbsLazily();
+  reopenAfterGamutSwitch();
 });

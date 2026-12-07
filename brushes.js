@@ -116,7 +116,7 @@ function getToothPattern(ctx, color, kind) {
   const noise = getPaperNoise();
   const { thr, soft } = TOOTH_SPEC[kind];
   const c = document.createElement('canvas'); c.width = c.height = TOOTH_SIZE;
-  const cx = c.getContext('2d');
+  const cx = ctx2d(c);
   const img = cx.createImageData(TOOTH_SIZE, TOOTH_SIZE);
   const [r, g, b] = hexToRgb(color);
   for (let i = 0; i < noise.length; i++) {
@@ -138,7 +138,7 @@ const strokeCanvas = document.getElementById('strokeCanvas');
 const T = { draw: null, drawCanvas: null, glaze: null, glazeCanvas: null, w: 0, h: 0, preview: false };
 function useRealTarget() {
   T.draw = drawCtx; T.drawCanvas = drawCanvas;
-  T.glaze = strokeCanvas.getContext('2d'); T.glazeCanvas = strokeCanvas;
+  T.glaze = ctx2d(strokeCanvas); T.glazeCanvas = strokeCanvas;
   T.w = state.canvasW; T.h = state.canvasH; T.preview = false;
 }
 const stroke = { active: false, brush: null, last: null, carry: 0, width: 0, load: 1, paint: null, angle: 0, t: 0 };
@@ -272,7 +272,7 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       else ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
       ctx.fill();
       if (b.eng === 'charcoal' && Math.random() < 0.35) { // 목탄 가루
-        ctx.globalAlpha = 0.5 * op; ctx.fillStyle = color;
+        ctx.globalAlpha = 0.5 * op; ctx.fillStyle = cssColor(color);
         for (let i = 0; i < 3; i++) ctx.fillRect(p.x + (Math.random() - 0.5) * r * 3, p.y + (Math.random() - 0.5) * r * 3, 1.2, 1.2);
       }
       ctx.restore();
@@ -301,7 +301,7 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       const w = size * (b.eng === 'highlighter' ? 1 : 0.9), h = size * (b.eng === 'highlighter' ? 0.35 : 0.55);
       ctx.save();
       ctx.translate(p.x, p.y); ctx.rotate(-Math.PI / 5);
-      ctx.fillStyle = color;
+      ctx.fillStyle = cssColor(color);
       ctx.fillRect(-h / 2, -w / 2, h, w);
       ctx.restore();
       break;
@@ -312,10 +312,10 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       const r = size * (0.35 + pr * 0.5) * (0.9 + Math.random() * 0.2) / 2 * 1.4;
       const [cr, cg, cb] = stroke.paint;
       const g = ctx.createRadialGradient(p.x, p.y, r * 0.2, p.x, p.y, r);
-      g.addColorStop(0, `rgba(${cr},${cg},${cb},${0.55 * stroke.load})`);
-      g.addColorStop(0.75, `rgba(${cr},${cg},${cb},${0.45 * stroke.load})`);
-      g.addColorStop(0.95, `rgba(${cr},${cg},${cb},${0.6 * stroke.load})`); // 가장자리에 물감이 모이는 효과
-      g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+      g.addColorStop(0, cssRGBA(cr, cg, cb, 0.55 * stroke.load));
+      g.addColorStop(0.75, cssRGBA(cr, cg, cb, 0.45 * stroke.load));
+      g.addColorStop(0.95, cssRGBA(cr, cg, cb, 0.6 * stroke.load)); // 가장자리에 물감이 모이는 효과
+      g.addColorStop(1, cssRGBA(cr, cg, cb, 0));
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
       break;
@@ -337,7 +337,7 @@ function stamp(ctx, b, p, pr, info, size, prev) {
         // 나이프: 진행 방향에 수직인 넓고 납작한 면 + 가장자리 줄무늬
         const w = size * (0.6 + pr * 0.8), th = Math.max(2, size * 0.18);
         ctx.globalAlpha = b.alpha * op;
-        ctx.fillStyle = `rgb(${pr0},${pg0},${pb0})`;
+        ctx.fillStyle = cssRGBA(pr0, pg0, pb0, 1);
         ctx.fillRect(-th / 2, -w, th, w * 2);
         ctx.globalAlpha = 0.25 * op;
         ctx.fillStyle = 'rgba(255,255,255,1)'; ctx.fillRect(-th / 2, -w, th * 0.3, w * 2);
@@ -352,13 +352,13 @@ function stamp(ctx, b, p, pr, info, size, prev) {
         }
         // 붓 몸통: 물감이 고르게 깔리는 바탕
         ctx.globalAlpha = b.alpha * op * (b.eng === 'acrylic' ? 0.55 : 0.35) * stroke.load;
-        ctx.fillStyle = `rgb(${pr0},${pg0},${pb0})`;
+        ctx.fillStyle = cssRGBA(pr0, pg0, pb0, 1);
         ctx.fillRect(-1.5, -half * 0.92, 3, half * 1.84);
         for (const br of stroke.bristles) {
           if (br.dry > stroke.load + 0.25) continue; // 물감이 떨어지면 가닥이 갈라짐
           const s = br.shade * (b.eng === 'acrylic' ? 0.4 : 1);
           ctx.globalAlpha = b.alpha * op * (b.eng === 'acrylic' ? 0.9 : 0.75);
-          ctx.fillStyle = `rgb(${clamp(pr0 + s) | 0},${clamp(pg0 + s) | 0},${clamp(pb0 + s) | 0})`;
+          ctx.fillStyle = cssRGBA(clamp(pr0 + s) | 0, clamp(pg0 + s) | 0, clamp(pb0 + s) | 0, 1);
           const bw = Math.max(1, (half * 2 / bristles) * 1.1 * br.w);
           ctx.fillRect(-1.5, br.off * half - bw / 2, 3, bw);
         }
@@ -370,8 +370,8 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       const r = size * (0.5 + pr * 0.5);
       const [cr, cg, cb] = hexToRgb(color);
       const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-      g.addColorStop(0, `rgba(${cr},${cg},${cb},${b.alpha * op * (0.5 + pr)})`);
-      g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+      g.addColorStop(0, cssRGBA(cr, cg, cb, b.alpha * op * (0.5 + pr)));
+      g.addColorStop(1, cssRGBA(cr, cg, cb, 0));
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
       break;
@@ -379,7 +379,7 @@ function stamp(ctx, b, p, pr, info, size, prev) {
     case 'spray': {
       const r = size * (0.5 + pr * 0.6);
       ctx.save();
-      ctx.fillStyle = color;
+      ctx.fillStyle = cssColor(color);
       const dots = Math.round(6 + pr * 14);
       for (let i = 0; i < dots; i++) {
         // 가운데가 더 촘촘하게
@@ -445,8 +445,8 @@ function drawLinear(ctx, b, p1, p2, pr, dist, size, first, pr0info) {
   }
   ctx.save();
   ctx.globalAlpha = b.alpha * state.brushOpacity;
-  ctx.strokeStyle = state.color;
-  ctx.fillStyle = state.color;
+  ctx.strokeStyle = cssColor(state.color);
+  ctx.fillStyle = cssColor(state.color);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.lineWidth = w;
   ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x + (first ? 0.01 : 0), p2.y); ctx.stroke();
@@ -460,8 +460,8 @@ function drawNib(ctx, p1, p2, pr, size) {
   const nx = Math.cos(a) * half, ny = Math.sin(a) * half;
   ctx.save();
   ctx.globalAlpha = BRUSH_MAP.fountain.alpha * state.brushOpacity;
-  ctx.fillStyle = state.color;
-  ctx.strokeStyle = state.color;
+  ctx.fillStyle = cssColor(state.color);
+  ctx.strokeStyle = cssColor(state.color);
   ctx.lineWidth = 0.8;
   ctx.beginPath();
   ctx.moveTo(p1.x - nx, p1.y - ny); ctx.lineTo(p1.x + nx, p1.y + ny);
@@ -475,7 +475,7 @@ function drawNib(ctx, p1, p2, pr, size) {
    ========================================================================= */
 function visibleComposite() {
   const c = document.createElement('canvas'); c.width = state.canvasW; c.height = state.canvasH;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const ctx = ctx2d(c, true);
   ctx.drawImage(bgCanvas, 0, 0);
   compositeLayers(ctx);
   return c;
@@ -484,7 +484,7 @@ function visibleComposite() {
 function eyedropAt(pt) {
   const x = Math.round(pt.x), y = Math.round(pt.y);
   if (x < 0 || y < 0 || x >= state.canvasW || y >= state.canvasH) return;
-  const d = visibleComposite().getContext('2d').getImageData(x, y, 1, 1).data;
+  const d = ctx2d(visibleComposite(), true).getImageData(x, y, 1, 1).data;
   const hex = rgbToHex([d[0], d[1], d[2]]);
   colorState.slot = 'main';
   setColor(hex, { keepTool: true });
@@ -496,7 +496,7 @@ function floodFillAt(pt) {
   const w = state.canvasW, h = state.canvasH;
   const sx = Math.round(pt.x), sy = Math.round(pt.y);
   if (sx < 0 || sy < 0 || sx >= w || sy >= h) return false;
-  const ref = visibleComposite().getContext('2d').getImageData(0, 0, w, h).data;
+  const ref = ctx2d(visibleComposite(), true).getImageData(0, 0, w, h).data;
   const si = (sy * w + sx) * 4;
   const r0 = ref[si], g0 = ref[si + 1], b0 = ref[si + 2];
   const tol = 48;
@@ -647,7 +647,7 @@ function renderToolbox() {
 // 도구함의 각 칸에 실제 붓으로 그은 견본을 그린다
 const previewGlaze = document.createElement('canvas');
 function drawBrushPreview(canvas, b) {
-  const ctx = canvas.getContext('2d');
+  const ctx = ctx2d(canvas);
   ctx.fillStyle = '#fbfaf7'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   if (b.action) {
     ctx.font = '28px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -655,15 +655,15 @@ function drawBrushPreview(canvas, b) {
     return;
   }
   const tmp = document.createElement('canvas'); tmp.width = canvas.width; tmp.height = canvas.height;
-  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  const tctx = ctx2d(tmp, true);
   if (b.erase || b.id === 'smudge') {
     // 지우개·문지르기는 먼저 칠해 둔 위에서 시연
-    tctx.fillStyle = state.color.toLowerCase() === '#ffffff' ? '#1c1c1e' : state.color;
+    tctx.fillStyle = state.color.toLowerCase() === '#ffffff' ? '#1c1c1e' : cssColor(state.color);
     tctx.globalAlpha = 0.85; tctx.fillRect(10, 12, canvas.width - 20, canvas.height - 24); tctx.globalAlpha = 1;
     if (b.id === 'smudge') { tctx.fillStyle = '#f59e0b'; tctx.fillRect(canvas.width / 2, 12, canvas.width / 2 - 10, canvas.height - 24); }
   }
   const savedTool = state.tool, savedSize = state.toolSizes[b.id];
-  T.draw = tctx; T.drawCanvas = tmp; T.glazeCanvas = previewGlaze; T.glaze = previewGlaze.getContext('2d');
+  T.draw = tctx; T.drawCanvas = tmp; T.glazeCanvas = previewGlaze; T.glaze = ctx2d(previewGlaze);
   T.w = tmp.width; T.h = tmp.height; T.preview = true;
   try {
     state.tool = b.id;
