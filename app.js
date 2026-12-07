@@ -63,6 +63,10 @@ const state = {
   hasTransformed: false,
 
   engineMode: 'ai',          // 'ai' | 'filter'
+  // 펜 설정 (기기에 저장)
+  pen: { sensitivity: 50, stabilize: 25, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true },
+  // AI 화풍 옵션 (기기에 저장)
+  ai: { colorKeep: false, detail: 35, brushScale: 1 },
   aiMaxSide: 512,
   customStyleCanvas: null,
 
@@ -86,6 +90,7 @@ const state = {
   isPencilOnly: false,
   tool: 'pencil_hb',
   toolSizes: {},             // 도구마다 따로 기억하는 굵기
+  toolOpacity: {},           // 도구마다 따로 기억하는 투명도
   recentTools: ['pencil_hb', 'watercolor', 'marker', 'eraser'],
   lastDrawTool: 'pencil_hb',
   color: '#1c1c1e',
@@ -105,8 +110,10 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const bgCanvas = $('bgCanvas');
 const bgCtx = bgCanvas.getContext('2d');
-const drawCanvas = $('drawCanvas');
-const drawCtx = drawCanvas.getContext('2d', { willReadFrequently: true });
+// 활성 레이어 (레이어를 바꾸면 이 두 값이 바뀜 — layers.js)
+let drawCanvas = null, drawCtx = null;
+// 펜·손가락 입력을 받는 투명한 판 (레이어 위)
+const inputSurface = $('inputSurface');
 const gridCanvas = $('gridCanvas');
 const gridCtx = gridCanvas.getContext('2d');
 const compareBeforeCanvas = $('compareBeforeCanvas');
@@ -281,15 +288,13 @@ function getRGBChannels(canvas) {
 // 결정적 의사난수 (같은 사진이면 같은 팔레트)
 function seededRandom(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
 
-function kmeansPalette(canvas, k) {
-  const w = canvas.width, h = canvas.height;
-  const d = getCtx(canvas).getImageData(0, 0, w, h).data;
+// 사진에서 대표 색 k개 뽑기 (k-means). 픽셀 배열만 쓰므로 백그라운드 작업자에서도 동작
+function kmeansData(d, w, h, k) {
   const total = w * h;
   const step = Math.max(1, Math.floor(total / 6000));
   const pts = [];
   for (let i = 0; i < total; i += step) pts.push([d[i*4], d[i*4+1], d[i*4+2]]);
   const rand = seededRandom(pts.length * 31 + k);
-  // k-means++ 초기화
   const centers = [pts[Math.floor(rand() * pts.length)].slice()];
   const dist = new Float32Array(pts.length);
   while (centers.length < k) {
@@ -316,11 +321,73 @@ function kmeansPalette(canvas, k) {
   }
   return centers.map((c, i) => ({ rgb: c.map(Math.round), count: counts[i] })).filter(c => c.count > 0);
 }
+function kmeansPalette(canvas, k) {
+  return kmeansData(getCtx(canvas).getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, k);
+}
 function rgbToHex([r, g, b]) { return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join(''); }
 
 /* =========================================================================
    6. 빠른 필터 엔진 (30종, 신경망 없이 즉시 동작)
    ========================================================================= */
+function hashString(str) { let hh = 2166136261; for (let i = 0; i < str.length; i++) { hh ^= str.charCodeAt(i); hh = Math.imul(hh, 16777619); } return hh >>> 0; }
+
+/* 쿠와하라 필터: 윤곽은 살리고 면은 붓으로 칠한 듯 평평하게 (유화 느낌의 기본)
+   적분 영상(summed-area table)으로 반지름과 무관하게 빠르게 계산.
+   큰 이미지는 1000px로 줄여 계산한 뒤 다시 키움 (iPad 메모리 보호) */
+function kuwahara(srcCanvas, r) {
+  r = Math.max(1, r | 0);
+  const W0 = srcCanvas.width, H0 = srcCanvas.height;
+  const ds = Math.min(1, 1000 / Math.max(W0, H0));
+  let src = srcCanvas;
+  if (ds < 1) {
+    src = document.createElement('canvas'); src.width = Math.round(W0 * ds); src.height = Math.round(H0 * ds);
+    src.getContext('2d').drawImage(srcCanvas, 0, 0, src.width, src.height);
+    r = Math.max(1, Math.round(r * ds));
+  }
+  const w = src.width, h = src.height, W = w + 1;
+  const d = getCtx(src).getImageData(0, 0, w, h).data;
+  const SR = new Int32Array(W * (h + 1)), SG = new Int32Array(W * (h + 1)), SB = new Int32Array(W * (h + 1));
+  const SL = new Int32Array(W * (h + 1)), SL2 = new Float64Array(W * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rr = 0, gg = 0, bb = 0, ll = 0, l2 = 0;
+    for (let x = 0; x < w; x++) {
+      const q = (y * w + x) * 4;
+      const l = (d[q] * 77 + d[q + 1] * 150 + d[q + 2] * 29) >> 8;
+      rr += d[q]; gg += d[q + 1]; bb += d[q + 2]; ll += l; l2 += l * l;
+      const o = (y + 1) * W + x + 1, up = y * W + x + 1;
+      SR[o] = SR[up] + rr; SG[o] = SG[up] + gg; SB[o] = SB[up] + bb; SL[o] = SL[up] + ll; SL2[o] = SL2[up] + l2;
+    }
+  }
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const octx = getCtx(out);
+  const img = octx.createImageData(w, h); const od = img.data;
+  const quads = [[-1, -1], [0, -1], [-1, 0], [0, 0]];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let best = Infinity, br = 0, bg = 0, bb = 0;
+    for (const [qx, qy] of quads) {
+      const x0 = Math.max(0, qx ? x - r : x), x1 = Math.min(w - 1, qx ? x : x + r);
+      const y0 = Math.max(0, qy ? y - r : y), y1 = Math.min(h - 1, qy ? y : y + r);
+      const A = y0 * W + x0, B = y0 * W + x1 + 1, C = (y1 + 1) * W + x0, D = (y1 + 1) * W + x1 + 1;
+      const n = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const sl = SL[D] - SL[B] - SL[C] + SL[A];
+      const mean = sl / n;
+      const v = (SL2[D] - SL2[B] - SL2[C] + SL2[A]) / n - mean * mean;
+      if (v < best) {
+        best = v;
+        br = (SR[D] - SR[B] - SR[C] + SR[A]) / n; bg = (SG[D] - SG[B] - SG[C] + SG[A]) / n; bb = (SB[D] - SB[B] - SB[C] + SB[A]) / n;
+      }
+    }
+    const q = (y * w + x) * 4;
+    od[q] = br; od[q + 1] = bg; od[q + 2] = bb; od[q + 3] = 255;
+  }
+  octx.putImageData(img, 0, 0);
+  if (ds >= 1) return out;
+  const big = document.createElement('canvas'); big.width = W0; big.height = H0;
+  const bctx = getCtx(big); bctx.imageSmoothingQuality = 'high';
+  bctx.drawImage(out, 0, 0, W0, H0);
+  return big;
+}
+
 function runStyleAlgorithm(srcCanvas, style, strengthRatio) {
   const w = srcCanvas.width, h = srcCanvas.height;
   const out = document.createElement('canvas');
@@ -333,14 +400,19 @@ function runStyleAlgorithm(srcCanvas, style, strengthRatio) {
   const p = style.params || {};
   // 붓터치 개수는 800×600 기준이므로 실제 크기에 맞게 보정
   const areaScale = (w * h) / (800 * 600);
+  // 붓 길이·굵기를 이미지 크기에 맞춤 (800px 기준)
+  const lenScale = Math.max(0.45, Math.max(w, h) / 800);
+  // 같은 사진·같은 화풍이면 항상 같은 결과 (미리보기와 실제 결과가 일치)
+  const rnd = seededRandom(hashString(style.id) ^ (w * 73856093) ^ (h * 19349663));
 
   if (eng === 'toneVignette') {
+    ctx.drawImage(kuwahara(srcCanvas, Math.round(3 * lenScale)), 0, 0);
     const img = ctx.getImageData(0, 0, w, h); const d = img.data;
     const cx = w / 2, cy = h / 2, maxD = Math.hypot(cx, cy);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = (y * w + x) * 4;
       const vig = 1 - Math.pow(Math.hypot(x - cx, y - cy) / maxD, 1.8) * (p.vignette || 0.5);
-      const g = (Math.random() - 0.5) * (p.grain || 10);
+      const g = (rnd() - 0.5) * (p.grain || 10);
       d[i]     = clamp(((d[i] - 128) * (p.contrast || 1.2) + 128) * (p.r || 1) * vig + g);
       d[i + 1] = clamp(((d[i + 1] - 128) * (p.contrast || 1.2) + 128) * (p.g || 1) * vig + g);
       d[i + 2] = clamp(((d[i + 2] - 128) * (p.contrast || 1.2) + 128) * (p.b || 1) * vig + g);
@@ -352,49 +424,99 @@ function runStyleAlgorithm(srcCanvas, style, strengthRatio) {
     for (let i = 0; i < d.length; i += 4) {
       const avg = (d[i] + d[i+1] + d[i+2]) / 3;
       const s = p.sat || 1.2;
-      const gr = p.grain ? (Math.random() - 0.5) * p.grain : 0;
+      const gr = p.grain ? (rnd() - 0.5) * p.grain : 0;
       d[i]     = clamp((avg + (d[i] - avg) * s) * 0.78 + tr * 0.22 + (p.lift || 20) + gr);
       d[i + 1] = clamp((avg + (d[i+1] - avg) * s) * 0.78 + tg * 0.22 + (p.lift || 20) + gr);
       d[i + 2] = clamp((avg + (d[i+2] - avg) * s) * 0.78 + tb * 0.22 + (p.lift || 20) + gr);
     }
     ctx.putImageData(img, 0, 0);
   } else if (eng === 'brushStrokes' || eng === 'vanGogh') {
-    ctx.fillStyle = '#1a1a1a'; ctx.fillRect(0, 0, w, h);
-    const count = Math.round((p.count || 4000) * Math.max(0.3, areaScale));
-    const len = p.len || 16, bw = p.width || 5;
-    ctx.lineCap = 'round';
-    for (let n = 0; n < count; n++) {
-      const x = Math.floor(Math.random() * w), y = Math.floor(Math.random() * h);
-      const idx = (y * w + x) * 4;
-      let r = sd[idx], g = sd[idx+1], b = sd[idx+2];
+    // 1) 쿠와하라 필터로 유화 밑칠 (검은 빈틈 없이)
+    const under = kuwahara(srcCanvas, Math.round(4 * lenScale));
+    ctx.drawImage(under, 0, 0);
+    const ud = getCtx(under).getImageData(0, 0, w, h).data;
+    // 2) 윤곽 방향장: 붓터치가 사물의 윤곽을 따라 흐르게
+    const g = gaussLike(getGray(under), w, h, Math.max(2, Math.round(5 * lenScale)));
+    const field = (x, y) => {
+      const xi = Math.min(w - 2, Math.max(1, x | 0)), yi = Math.min(h - 2, Math.max(1, y | 0));
+      const gx = g[yi * w + xi + 1] - g[yi * w + xi - 1];
+      const gy = g[(yi + 1) * w + xi] - g[(yi - 1) * w + xi];
+      return { a: Math.atan2(gy, gx) + Math.PI / 2, m: Math.hypot(gx, gy) };
+    };
+    const strokeAngle = (x, y) => {
+      const f = field(x, y);
       if (eng === 'vanGogh') {
-        const lum = 0.299*r + 0.587*g + 0.114*b;
-        if (lum > 140) { r = clamp(r*1.18 + 20); g = clamp(g*1.12 + 12); b = clamp(b*0.72); }
-        else { r = clamp(r*0.72); g = clamp(g*0.92); b = clamp(b*1.32 + 25); }
-      } else if (p.sat) {
-        const avg = (r+g+b)/3;
-        r = clamp(avg + (r-avg)*p.sat); g = clamp(avg + (g-avg)*p.sat); b = clamp(avg + (b-avg)*p.sat);
+        // 윤곽이 약한 곳은 소용돌이, 강한 곳은 윤곽을 따라
+        const swirl = Math.sin(x * 0.015 / lenScale) * 1.4 + Math.cos(y * 0.015 / lenScale) * 1.4;
+        return f.m > 6 ? f.a : swirl;
       }
-      let angle = -0.6;
-      if (eng === 'vanGogh') angle = Math.sin(x * 0.015) * 1.4 + Math.cos(y * 0.015) * 1.4;
-      else if (p.angleMode === 'chaotic') angle = (Math.random() - 0.5) * Math.PI;
-      else if (p.angleMode === 'knife') angle = ((x + y) % 2 === 0 ? 0.35 : -0.45);
-      ctx.strokeStyle = `rgb(${r|0},${g|0},${b|0})`;
-      ctx.lineWidth = bw * (0.7 + Math.random() * 0.6);
-      ctx.beginPath();
-      ctx.moveTo(x - Math.cos(angle)*len*0.5, y - Math.sin(angle)*len*0.5);
-      ctx.lineTo(x + Math.cos(angle)*len*0.5, y + Math.sin(angle)*len*0.5);
-      ctx.stroke();
+      if (p.angleMode === 'chaotic') return f.a + (rnd() - 0.5) * 1.3;
+      if (p.angleMode === 'knife') return f.m > 4 ? f.a : ((x + y) % 2 === 0 ? 0.35 : -0.45);
+      return f.m > 4 ? f.a + (rnd() - 0.5) * 0.3 : -0.6 + (rnd() - 0.5) * 0.5;
+    };
+    const paint = (x, y) => {
+      const idx = ((y | 0) * w + (x | 0)) * 4;
+      let r = ud[idx], gg = ud[idx + 1], b = ud[idx + 2];
+      if (eng === 'vanGogh') {
+        const lum = 0.299 * r + 0.587 * gg + 0.114 * b;
+        if (lum > 140) { r = clamp(r * 1.18 + 20); gg = clamp(gg * 1.12 + 12); b = clamp(b * 0.72); }
+        else { r = clamp(r * 0.72); gg = clamp(gg * 0.92); b = clamp(b * 1.32 + 25); }
+      } else if (p.sat) {
+        const avg = (r + gg + b) / 3;
+        r = clamp(avg + (r - avg) * p.sat); gg = clamp(avg + (gg - avg) * p.sat); b = clamp(avg + (b - avg) * p.sat);
+      }
+      // 붓마다 물감 색이 조금씩 다르게
+      const j = (rnd() - 0.5) * 18;
+      return [clamp(r + j) | 0, clamp(gg + j) | 0, clamp(b + j) | 0];
+    };
+    ctx.lineCap = 'round';
+    // 3) 굵은 붓 → 가는 붓 두 겹, 붓터치는 방향장을 따라 휘어짐
+    const layers = [{ c: 0.35, l: 1.8, wd: 1.8 }, { c: 1, l: 1, wd: 1 }];
+    for (const L of layers) {
+      const count = Math.round((p.count || 4000) * Math.max(0.3, areaScale) * L.c);
+      const len = (p.len || 16) * lenScale * L.l, bw = (p.width || 5) * lenScale * L.wd;
+      for (let n = 0; n < count; n++) {
+        let x = rnd() * w, y = rnd() * h;
+        const [r, gg, b] = paint(x, y);
+        ctx.strokeStyle = `rgb(${r},${gg},${b})`;
+        ctx.lineWidth = bw * (0.7 + rnd() * 0.6);
+        ctx.beginPath();
+        let a0 = strokeAngle(x, y);
+        // 시작점에서 뒤로 반, 앞으로 반: 세 마디로 나눠 방향장을 따라감
+        let px = x - Math.cos(a0) * len * 0.5, py = y - Math.sin(a0) * len * 0.5;
+        ctx.moveTo(px, py);
+        for (let k = 0; k < 3; k++) {
+          const a = strokeAngle(px, py);
+          // 방향이 뒤집히지 않게 (방향장은 180° 모호함이 있음)
+          const dirA = Math.cos(a - a0) < 0 ? a + Math.PI : a;
+          px += Math.cos(dirA) * len / 3; py += Math.sin(dirA) * len / 3;
+          ctx.lineTo(px, py);
+          a0 = dirA;
+        }
+        ctx.stroke();
+        if (p.angleMode === 'knife' || eng === 'vanGogh') {
+          // 두꺼운 물감의 반사광
+          ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+          ctx.lineWidth = Math.max(1, bw * 0.22);
+          ctx.stroke();
+        }
+      }
     }
   } else if (eng === 'pointillism') {
-    ctx.fillStyle = '#f8fafc'; ctx.fillRect(0, 0, w, h);
-    const count = Math.round((p.count || 6000) * Math.max(0.3, areaScale));
-    const rad = p.radius || 4.5;
+    // 점묘: 연하게 깐 밑칠 위에 화면을 덮을 만큼 점을 찍는다 (점 크기에 맞춰 개수 자동)
+    const under = kuwahara(srcCanvas, Math.round(3 * lenScale));
+    const clean = getCtx(under).getImageData(0, 0, w, h).data;
+    ctx.drawImage(under, 0, 0);
+    ctx.fillStyle = 'rgba(248,250,252,0.55)'; ctx.fillRect(0, 0, w, h);
+    const rad = (p.radius || 4.5) * lenScale;
+    const count = Math.round((w * h) / (rad * rad) * 1.3);
     for (let n = 0; n < count; n++) {
-      const x = Math.floor(Math.random() * w), y = Math.floor(Math.random() * h);
+      const x = Math.floor(rnd() * w), y = Math.floor(rnd() * h);
       const idx = (y * w + x) * 4;
-      ctx.fillStyle = `rgba(${clamp(sd[idx]*0.9+26)|0},${clamp(sd[idx+1]*0.92+24)|0},${clamp(sd[idx+2]*0.95+28)|0},0.82)`;
-      ctx.beginPath(); ctx.arc(x, y, rad * (0.6 + Math.random()*0.8), 0, Math.PI*2); ctx.fill();
+      // 인상파처럼 색을 살짝 흔들어 옆 점과 섞여 보이게
+      const j = (rnd() - 0.5) * 36;
+      ctx.fillStyle = `rgba(${clamp(clean[idx] * 0.95 + 18 + j) | 0},${clamp(clean[idx + 1] * 0.95 + 16 + (rnd() - 0.5) * 30) | 0},${clamp(clean[idx + 2] * 0.97 + 22 - j * 0.5) | 0},0.85)`;
+      ctx.beginPath(); ctx.arc(x, y, rad * (0.6 + rnd() * 0.7), 0, Math.PI * 2); ctx.fill();
     }
   } else if (eng === 'klimtGold') {
     const tile = p.tile || 14;
@@ -413,15 +535,15 @@ function runStyleAlgorithm(srcCanvas, style, strengthRatio) {
     ctx.fillStyle = '#2b2d42'; ctx.fillRect(0, 0, w, h);
     const shards = Math.round((p.shards || 240) * Math.max(0.5, areaScale));
     for (let i = 0; i < shards; i++) {
-      const cx = Math.floor(Math.random() * w), cy = Math.floor(Math.random() * h);
+      const cx = Math.floor(rnd() * w), cy = Math.floor(rnd() * h);
       const idx = (cy * w + cx) * 4;
-      const size = 28 + Math.random() * 58;
+      const size = 28 + rnd() * 58;
       ctx.fillStyle = `rgba(${clamp(sd[idx]*0.95+10)|0},${clamp(sd[idx+1]*0.9+5)|0},${clamp(sd[idx+2]*0.85)|0},0.92)`;
       ctx.strokeStyle = 'rgba(20,20,25,0.65)'; ctx.lineWidth = 1.5;
       ctx.beginPath();
-      const sides = 3 + Math.floor(Math.random() * 2);
+      const sides = 3 + Math.floor(rnd() * 2);
       for (let s = 0; s < sides; s++) {
-        const a = (s / sides) * Math.PI * 2 + Math.random() * 0.8;
+        const a = (s / sides) * Math.PI * 2 + rnd() * 0.8;
         const px = cx + Math.cos(a) * size, py = cy + Math.sin(a) * size;
         s === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
       }
@@ -504,15 +626,28 @@ function runStyleAlgorithm(srcCanvas, style, strengthRatio) {
     }
     ctx.putImageData(img, 0, 0);
   } else if (eng === 'watercolor') {
-    // ctx.filter 대신 직접 블러 (구형 iPad Safari 호환)
-    const [r, g, b] = getRGBChannels(srcCanvas).map(ch => gaussLike(ch, w, h, 3));
+    // 물감 번짐: 쿠와하라로 색 덩어리를 만들고, 가장자리에 물감이 모이며, 종이 입자가 보이게
+    const k = kuwahara(srcCanvas, Math.round(5 * lenScale));
+    const kd = getCtx(k).getImageData(0, 0, w, h).data;
+    const lum = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) lum[i] = 0.299 * kd[i * 4] + 0.587 * kd[i * 4 + 1] + 0.114 * kd[i * 4 + 2];
+    const bl = gaussLike(lum, w, h, Math.max(2, Math.round(2 * lenScale)));
+    const big = gaussLike(lum, w, h, Math.max(6, Math.round(14 * lenScale)));
+    const noise = typeof getPaperNoise === 'function' ? getPaperNoise() : null;
     const img = ctx.getImageData(0, 0, w, h); const d = img.data;
-    for (let i = 0; i < w * h; i++) {
-      const avg = (r[i] + g[i] + b[i]) / 3;
-      const paper = (Math.random() - 0.5) * 16;
-      d[i*4]   = clamp((avg + (r[i]-avg)*1.25) * 0.88 + 30 + paper);
-      d[i*4+1] = clamp((avg + (g[i]-avg)*1.25) * 0.88 + 30 + paper);
-      d[i*4+2] = clamp((avg + (b[i]-avg)*1.25) * 0.9 + 28 + paper);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, q = i * 4;
+      const xr = Math.min(w - 1, x + 1), yd = Math.min(h - 1, y + 1);
+      const edge = Math.min(1, (Math.abs(bl[y * w + xr] - bl[i]) + Math.abs(bl[yd * w + x] - bl[i])) / 14);
+      const gran = noise ? (noise[(y & 127) * 128 + (x & 127)] - 0.5) * 22 : 0;
+      // 큰 번짐 자국(bloom): 주변보다 밝은 곳은 더 밝게
+      const bloom = Math.max(0, bl[i] - big[i]) * 0.25;
+      for (let c = 0; c < 3; c++) {
+        const v = kd[q + c];
+        const avg = lum[i];
+        const sat = avg + (v - avg) * 1.15;
+        d[q + c] = clamp(sat * 0.82 + 44 + gran + bloom - edge * 46);
+      }
     }
     ctx.putImageData(img, 0, 0);
   } else if (eng === 'cyberpunk') {
@@ -616,20 +751,46 @@ function getStyleImage(style) {
   return img;
 }
 
+// 붓터치 크기: 화풍 견본을 확대(=굵은 붓터치) 하거나 2×2로 반복(=잔 붓터치)해서 모델에 넣는다
+function styleInputCanvas(img, scale) {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  const side = Math.min(img.width, img.height);
+  if (scale < 1) {
+    const sx = (img.width - side) / 2, sy = (img.height - side) / 2;
+    for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) ctx.drawImage(img, sx, sy, side, side, i * 128, j * 128, 128, 128);
+  } else {
+    const crop = side / scale;
+    ctx.drawImage(img, (img.width - crop) / 2, (img.height - crop) / 2, crop, crop, 0, 0, 256, 256);
+  }
+  return c;
+}
+
 function getStyleBottleneck(style) {
-  const key = style.id === 'custom' ? `custom_${state.customStyleStamp || 0}` : style.id;
+  const scale = state.ai.brushScale || 1;
+  const key = (style.id === 'custom' ? `custom_${state.customStyleStamp || 0}` : style.id) + `@${scale}`;
   if (AI.bottlenecks.has(key)) return AI.bottlenecks.get(key);
-  const styleImg = getStyleImage(style);
-  const b = tf.tidy(() => {
-    const t = tf.browser.fromPixels(styleImg).toFloat().div(255);
-    const resized = tf.image.resizeBilinear(t, [256, 256]).expandDims(0);
-    return AI.sp.predict(resized);
-  });
+  const input = styleInputCanvas(getStyleImage(style), scale);
+  const b = tf.tidy(() => AI.sp.predict(tf.browser.fromPixels(input).toFloat().div(255).expandDims(0)));
   AI.bottlenecks.set(key, b);
   return b;
 }
 
-async function aiStylize(srcCanvas, style, strengthRatio, maxSide) {
+function resetAICaches() {
+  AI.bottlenecks.forEach(t => { try { t.dispose(); } catch (_) {} });
+  AI.bottlenecks.clear();
+}
+
+// iPad GPU에서 가끔 정밀도 문제로 결과가 깨질 수 있어, 깨진 결과면 CPU로 다시 계산
+function looksBroken(t) {
+  return tf.tidy(() => {
+    const { variance } = tf.moments(t);
+    return tf.logicalOr(tf.any(tf.isNaN(t)), tf.less(variance, 1e-5));
+  }).dataSync()[0] === 1;
+}
+
+async function aiStylize(srcCanvas, style, strengthRatio, maxSide, opts = {}) {
   const w = srcCanvas.width, h = srcCanvas.height;
   const scale = Math.min(1, maxSide / Math.max(w, h));
   const cw = Math.max(64, Math.round(w * scale)), ch = Math.max(64, Math.round(h * scale));
@@ -638,14 +799,25 @@ async function aiStylize(srcCanvas, style, strengthRatio, maxSide) {
   sctx.imageSmoothingQuality = 'high';
   sctx.drawImage(srcCanvas, 0, 0, cw, ch);
 
-  const styleB = getStyleBottleneck(style);
-  const result = tf.tidy(() => {
-    const content = tf.browser.fromPixels(small).toFloat().div(255).expandDims(0);
-    // 화풍 강도: 사진 자신의 특징과 화풍 특징을 섞는다
-    const contentB = AI.sp.predict(tf.image.resizeBilinear(content, [256, 256]));
-    const mixed = styleB.mul(strengthRatio).add(contentB.mul(1 - strengthRatio));
-    return AI.tr.predict([content, mixed]).squeeze().clipByValue(0, 1);
-  });
+  const run = () => {
+    const styleB = getStyleBottleneck(style);
+    return tf.tidy(() => {
+      const content = tf.browser.fromPixels(small).toFloat().div(255).expandDims(0);
+      // 화풍 강도: 사진 자신의 특징과 화풍 특징을 섞는다
+      const contentB = AI.sp.predict(tf.image.resizeBilinear(content, [256, 256]));
+      const mixed = styleB.mul(strengthRatio).add(contentB.mul(1 - strengthRatio));
+      return AI.tr.predict([content, mixed]).squeeze().clipByValue(0, 1);
+    });
+  };
+  let result = run();
+  if (tf.getBackend() !== 'cpu' && looksBroken(result)) {
+    result.dispose();
+    console.warn('GPU 결과가 깨져 CPU로 다시 계산합니다');
+    if (!opts.quiet) showToast('GPU 계산이 불안정해 CPU로 다시 계산합니다 (조금 느립니다)', 3500);
+    resetAICaches();
+    await tf.setBackend('cpu');
+    result = run();
+  }
   const outSmall = document.createElement('canvas'); outSmall.width = cw; outSmall.height = ch;
   await tf.browser.toPixels(result, outSmall);
   result.dispose();
@@ -654,51 +826,105 @@ async function aiStylize(srcCanvas, style, strengthRatio, maxSide) {
   const octx = getCtx(out);
   octx.imageSmoothingQuality = 'high';
   octx.drawImage(outSmall, 0, 0, w, h);
-  return out;
+  return postProcessAI(out, srcCanvas, state.ai.colorKeep, (state.ai.detail || 0) / 100);
+}
+
+/* AI 결과 다듬기 (밝기·색을 YCbCr로 나눠 처리)
+   - 원래 색 유지: 붓질·명암은 AI 결과, 색은 원본 사진
+   - 디테일 살리기: AI가 저해상도로 그려 뭉개진 윤곽을 원본의 잔디테일로 보강 */
+function postProcessAI(styled, original, colorKeep, detail) {
+  if (!colorKeep && detail <= 0) return styled;
+  const w = styled.width, h = styled.height;
+  const sctx = getCtx(styled);
+  const img = sctx.getImageData(0, 0, w, h); const d = img.data;
+  const od = getCtx(original).getImageData(0, 0, w, h).data;
+  let hf = null;
+  if (detail > 0) {
+    const oy = getGray(original);
+    const blur = gaussLike(oy, w, h, Math.max(2, Math.round(Math.max(w, h) / 500)));
+    hf = new Float32Array(w * h);
+    for (let i = 0; i < hf.length; i++) hf[i] = oy[i] - blur[i];
+  }
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    const r = d[p], g = d[p + 1], b = d[p + 2];
+    let Y = 0.299 * r + 0.587 * g + 0.114 * b;
+    let cb, cr;
+    if (colorKeep) {
+      const R = od[p], G = od[p + 1], B = od[p + 2];
+      cb = -0.168736 * R - 0.331264 * G + 0.5 * B;
+      cr = 0.5 * R - 0.418688 * G - 0.081312 * B;
+    } else {
+      cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+      cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+    }
+    if (hf) Y += hf[i] * detail * 1.6;
+    d[p] = clamp(Y + 1.402 * cr);
+    d[p + 1] = clamp(Y - 0.344136 * cb - 0.714136 * cr);
+    d[p + 2] = clamp(Y + 1.772 * cb);
+  }
+  sctx.putImageData(img, 0, 0);
+  return styled;
+}
+
+/* 내 사진으로 화풍 미리보기: 카드 썸네일을 지금 사진에 적용한 결과로 바꿔 보여 줌 */
+const photoPreviews = new Map();   // `${engine}|${styleId}` → dataURL
+let previewJob = 0;
+function clearPhotoPreviews() { photoPreviews.clear(); previewJob++; updatePreviewButton(); }
+function updatePreviewButton(text) {
+  const btn = $('btnPreviewStyles');
+  if (!btn) return;
+  btn.textContent = text || (state.showPhotoPreview ? '📷 내 사진 미리보기 켜짐 (끄기)' : '📷 내 사진으로 미리보기');
+  btn.classList.toggle('bg-blue-50', !!state.showPhotoPreview);
+  btn.classList.toggle('text-blue-700', !!state.showPhotoPreview);
+}
+async function buildPhotoPreviews() {
+  const job = ++previewJob;
+  const mode = state.engineMode;
+  const styles = visibleStyles().filter(s => s.id !== 'custom' || state.customStyleCanvas);
+  // 미리보기용 작은 사진 (카드 비율 4:3로 가운데 자르기)
+  const srcW = mode === 'ai' ? 320 : 480, srcH = Math.round(srcW * 3 / 4);
+  const src = document.createElement('canvas'); src.width = srcW; src.height = srcH;
+  const o = state.originalCanvas;
+  const ratio = Math.max(srcW / o.width, srcH / o.height);
+  const dw = o.width * ratio, dh = o.height * ratio;
+  getCtx(src).drawImage(o, (srcW - dw) / 2, (srcH - dh) / 2, dw, dh);
+  if (mode === 'ai') {
+    try { await ensureAI(f => updatePreviewButton(`AI 모델 불러오는 중 ${Math.round(f * 100)}%`)); }
+    catch (err) { updatePreviewButton(); showToast(`미리보기를 만들 수 없습니다: ${err.message}`, 4000); return; }
+  }
+  let done = 0;
+  for (const s of styles) {
+    if (job !== previewJob || !state.showPhotoPreview) return;
+    const key = `${mode}|${s.id}`;
+    if (!photoPreviews.has(key)) {
+      updatePreviewButton(`미리보기 만드는 중 ${done}/${styles.length}`);
+      await nextFrame();
+      const out = mode === 'ai'
+        ? await aiStylize(src, s, s.strength / 100, srcW, { quiet: true })
+        : runStyleAlgorithm(src, s, s.strength / 100);
+      const t = document.createElement('canvas'); t.width = 160; t.height = 120;
+      const tctx = t.getContext('2d'); tctx.imageSmoothingQuality = 'high';
+      tctx.drawImage(out, 0, 0, 160, 120);
+      photoPreviews.set(key, t.toDataURL('image/jpeg', 0.82));
+      const el = document.querySelector(`[data-thumb="${s.id}"]`);
+      if (el) { el.src = photoPreviews.get(key); el.style.opacity = '1'; }
+    }
+    done++;
+  }
+  updatePreviewButton();
 }
 
 /* =========================================================================
    8. 초안: 단계별 밑그림 생성
    ========================================================================= */
-// 2단계 윤곽선 (연필 = 컬러 닷지 스케치 / 잉크 = Sobel 윤곽선)
-function createLineDraft(srcCanvas, type, intensityPercent) {
-  const w = srcCanvas.width, h = srcCanvas.height;
-  const out = document.createElement('canvas'); out.width = w; out.height = h;
-  const ctx = getCtx(out);
-  const gray = getGray(srcCanvas);
-  const res = ctx.createImageData(w, h); const d = res.data;
-  const factor = intensityPercent / 100;
-
-  if (type === 'ink') {
-    const g = gaussLike(gray, w, h, 2);
-    const threshold = 115 - factor * 75;
-    for (let i = 0; i < w * h; i++) { d[i*4] = d[i*4+1] = d[i*4+2] = 255; d[i*4+3] = 255; }
-    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-      const gx = -g[(y-1)*w + x-1] + g[(y-1)*w + x+1] - 2*g[y*w + x-1] + 2*g[y*w + x+1] - g[(y+1)*w + x-1] + g[(y+1)*w + x+1];
-      const gy = -g[(y-1)*w + x-1] - 2*g[(y-1)*w + x] - g[(y-1)*w + x+1] + g[(y+1)*w + x-1] + 2*g[(y+1)*w + x] + g[(y+1)*w + x+1];
-      const mag = Math.sqrt(gx*gx + gy*gy);
-      const val = mag > threshold ? clamp(255 - (mag - threshold) * 3.2) : 255;
-      const idx = (y * w + x) * 4;
-      d[idx] = val; d[idx+1] = val; d[idx+2] = val;
-    }
-  } else {
-    const rad = Math.max(2, Math.round(2 + factor * 8));
-    const inv = new Float32Array(w * h);
-    for (let i = 0; i < w * h; i++) inv[i] = 255 - gray[i];
-    const blurInv = gaussLike(inv, w, h, rad);
-    for (let i = 0; i < w * h; i++) {
-      const bi = blurInv[i];
-      const v = bi >= 254 ? 255 : clamp((gray[i] * 255) / (255 - bi));
-      // 강도가 높을수록 선을 진하게
-      const dark = clamp(255 - (255 - v) * (0.8 + factor * 1.2));
-      d[i*4] = d[i*4+1] = d[i*4+2] = dark; d[i*4+3] = 255;
-    }
-  }
-  ctx.putImageData(res, 0, 0);
-  return out;
+/* 초안 계산은 모두 픽셀 배열만 다루는 순수 함수 → 백그라운드 작업자(Web Worker)에서 돌려
+   슬라이더를 움직여도 화면이 멈추지 않게 함. 작업자를 못 쓰는 환경에서는 그대로 직접 계산 */
+function grayOf(d, n) { const g = new Float32Array(n); for (let i = 0; i < n; i++) g[i] = 0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2]; return g; }
+function rgbOf(d, n) {
+  const r = new Float32Array(n), g = new Float32Array(n), b = new Float32Array(n);
+  for (let i = 0; i < n; i++) { r[i] = d[i*4]; g[i] = d[i*4+1]; b[i] = d[i*4+2]; }
+  return [r, g, b];
 }
-
-// 라벨 맵에서 경계선을 그린다 (두께 px)
 function drawLabelBoundaries(d, labels, w, h, thick, color) {
   const [lr, lg, lb] = color;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -711,56 +937,68 @@ function drawLabelBoundaries(d, labels, w, h, thick, color) {
     if (edge) { d[i*4] = lr; d[i*4+1] = lg; d[i*4+2] = lb; }
   }
 }
-
-// 1단계 형태: 큰 덩어리만 남긴 단순화 실루엣
-function createShapeDraft(srcCanvas, detailPercent) {
-  const w = srcCanvas.width, h = srcCanvas.height;
-  const r = Math.round(4 + (1 - detailPercent / 100) * 16);
-  const g = gaussLike(gaussLike(getGray(srcCanvas), w, h, r), w, h, r);
-  const levels = 3;
-  const labels = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) labels[i] = Math.min(levels - 1, Math.floor(g[i] / 256 * levels));
-  const fills = [175, 215, 248];
-  const out = document.createElement('canvas'); out.width = w; out.height = h;
-  const ctx = getCtx(out);
-  const img = ctx.createImageData(w, h); const d = img.data;
-  for (let i = 0; i < w * h; i++) { const v = fills[labels[i]]; d[i*4] = v; d[i*4+1] = v; d[i*4+2] = v; d[i*4+3] = 255; }
-  drawLabelBoundaries(d, labels, w, h, Math.max(2, Math.round(w / 400)), [60, 60, 66]);
-  ctx.putImageData(img, 0, 0);
-  return out;
+// 2단계 윤곽선 (연필 = 컬러 닷지 스케치 / 잉크 = Sobel 윤곽선)
+function lineDraftData(src, w, h, type, intensityPercent) {
+  const n = w * h, gray = grayOf(src, n), d = new Uint8ClampedArray(n * 4);
+  const factor = intensityPercent / 100;
+  if (type === 'ink') {
+    const g = gaussLike(gray, w, h, 2);
+    const threshold = 115 - factor * 75;
+    for (let i = 0; i < n; i++) { d[i*4] = d[i*4+1] = d[i*4+2] = 255; d[i*4+3] = 255; }
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const gx = -g[(y-1)*w + x-1] + g[(y-1)*w + x+1] - 2*g[y*w + x-1] + 2*g[y*w + x+1] - g[(y+1)*w + x-1] + g[(y+1)*w + x+1];
+      const gy = -g[(y-1)*w + x-1] - 2*g[(y-1)*w + x] - g[(y-1)*w + x+1] + g[(y+1)*w + x-1] + 2*g[(y+1)*w + x] + g[(y+1)*w + x+1];
+      const mag = Math.sqrt(gx*gx + gy*gy);
+      const val = mag > threshold ? clamp(255 - (mag - threshold) * 3.2) : 255;
+      const idx = (y * w + x) * 4;
+      d[idx] = val; d[idx+1] = val; d[idx+2] = val;
+    }
+  } else {
+    const rad = Math.max(2, Math.round((2 + factor * 8) * Math.max(1, Math.max(w, h) / 1000)));
+    const inv = new Float32Array(n);
+    for (let i = 0; i < n; i++) inv[i] = 255 - gray[i];
+    const blurInv = gaussLike(inv, w, h, rad);
+    for (let i = 0; i < n; i++) {
+      const bi = blurInv[i];
+      const v = bi >= 254 ? 255 : clamp((gray[i] * 255) / (255 - bi));
+      const dark = clamp(255 - (255 - v) * (0.8 + factor * 1.2));
+      d[i*4] = d[i*4+1] = d[i*4+2] = dark; d[i*4+3] = 255;
+    }
+  }
+  return d;
 }
-
+// 1단계 형태: 큰 덩어리만 남긴 단순화 실루엣
+function shapeDraftData(src, w, h, detailPercent) {
+  const n = w * h, scale = Math.max(1, Math.max(w, h) / 1000);
+  const r = Math.round((4 + (1 - detailPercent / 100) * 16) * scale);
+  const g = gaussLike(gaussLike(grayOf(src, n), w, h, r), w, h, r);
+  const levels = 3, labels = new Uint8Array(n), fills = [175, 215, 248];
+  const d = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) { labels[i] = Math.min(levels - 1, Math.floor(g[i] / 256 * levels)); const v = fills[labels[i]]; d[i*4] = d[i*4+1] = d[i*4+2] = v; d[i*4+3] = 255; }
+  drawLabelBoundaries(d, labels, w, h, Math.max(2, Math.round(w / 400)), [60, 60, 66]);
+  return d;
+}
 // 3단계 명암: 3~6단계 명도 지도
-function createValueDraft(srcCanvas, detailPercent) {
-  const w = srcCanvas.width, h = srcCanvas.height;
-  const levels = Math.round(3 + (detailPercent - 20) / 80 * 3); // 3~6
-  const g = gaussLike(getGray(srcCanvas), w, h, 3);
-  const out = document.createElement('canvas'); out.width = w; out.height = h;
-  const ctx = getCtx(out);
-  const img = ctx.createImageData(w, h); const d = img.data;
-  const labels = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) {
+function valueDraftData(src, w, h, detailPercent) {
+  const n = w * h, levels = Math.round(3 + (detailPercent - 20) / 80 * 3);
+  const g = gaussLike(grayOf(src, n), w, h, Math.round(3 * Math.max(1, Math.max(w, h) / 1000)));
+  const d = new Uint8ClampedArray(n * 4), labels = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
     const l = Math.min(levels - 1, Math.floor(g[i] / 256 * levels));
     labels[i] = l;
     const v = Math.round(60 + (l / (levels - 1)) * 192);
-    d[i*4] = v; d[i*4+1] = v; d[i*4+2] = v; d[i*4+3] = 255;
+    d[i*4] = d[i*4+1] = d[i*4+2] = v; d[i*4+3] = 255;
   }
   drawLabelBoundaries(d, labels, w, h, 1, [40, 40, 44]);
-  ctx.putImageData(img, 0, 0);
-  return out;
+  return d;
 }
-
 // 4단계 색 영역: 사진에서 뽑은 색으로 나눈 색칠 지도 (컬러링북 방식)
-function createColorDraft(srcCanvas, detailPercent) {
-  const w = srcCanvas.width, h = srcCanvas.height;
-  const k = Math.round(4 + (detailPercent - 20) / 80 * 8); // 4~12색
-  const [r, g, b] = getRGBChannels(srcCanvas).map(ch => gaussLike(ch, w, h, 4));
-  const palette = kmeansPalette(srcCanvas, k).map(p => p.rgb);
-  const labels = new Uint8Array(w * h);
-  const out = document.createElement('canvas'); out.width = w; out.height = h;
-  const ctx = getCtx(out);
-  const img = ctx.createImageData(w, h); const d = img.data;
-  for (let i = 0; i < w * h; i++) {
+function colorDraftData(src, w, h, detailPercent) {
+  const n = w * h, k = Math.round(4 + (detailPercent - 20) / 80 * 8);
+  const [r, g, b] = rgbOf(src, n).map(ch => gaussLike(ch, w, h, Math.round(4 * Math.max(1, Math.max(w, h) / 1000))));
+  const palette = kmeansData(src, w, h, k).map(p => p.rgb);
+  const labels = new Uint8Array(n), d = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
     let bi = 0, bd = Infinity;
     for (let c = 0; c < palette.length; c++) {
       const dd = (r[i]-palette[c][0])**2 + (g[i]-palette[c][1])**2 + (b[i]-palette[c][2])**2;
@@ -770,17 +1008,62 @@ function createColorDraft(srcCanvas, detailPercent) {
     d[i*4] = palette[bi][0]; d[i*4+1] = palette[bi][1]; d[i*4+2] = palette[bi][2]; d[i*4+3] = 255;
   }
   drawLabelBoundaries(d, labels, w, h, 1, [30, 30, 34]);
-  ctx.putImageData(img, 0, 0);
-  return out;
+  return d;
+}
+function draftData(stage, src, w, h, type, intensity) {
+  if (stage === 'shape') return shapeDraftData(src, w, h, intensity);
+  if (stage === 'value') return valueDraftData(src, w, h, intensity);
+  if (stage === 'color') return colorDraftData(src, w, h, intensity);
+  return lineDraftData(src, w, h, type, intensity);
+}
+function dataToCanvas(d, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = getCtx(c); const img = ctx.createImageData(w, h); img.data.set(d); ctx.putImageData(img, 0, 0);
+  return c;
+}
+function canvasData(c) { return getCtx(c).getImageData(0, 0, c.width, c.height).data; }
+// 필터(연필 소묘·실레)에서 쓰는 동기 버전
+function createLineDraft(srcCanvas, type, intensity) { return dataToCanvas(lineDraftData(canvasData(srcCanvas), srcCanvas.width, srcCanvas.height, type, intensity), srcCanvas.width, srcCanvas.height); }
+function createDraft(srcCanvas) {
+  const w = srcCanvas.width, h = srcCanvas.height;
+  return dataToCanvas(draftData(state.draftStage, canvasData(srcCanvas), w, h, state.outlineType, state.outlineIntensity), w, h);
 }
 
-function createDraft(srcCanvas) {
-  switch (state.draftStage) {
-    case 'shape': return createShapeDraft(srcCanvas, state.outlineIntensity);
-    case 'value': return createValueDraft(srcCanvas, state.outlineIntensity);
-    case 'color': return createColorDraft(srcCanvas, state.outlineIntensity);
-    default: return createLineDraft(srcCanvas, state.outlineType, state.outlineIntensity);
+/* 백그라운드 작업자: 위 순수 함수들의 소스를 그대로 넘겨 만든다 (별도 파일 없이 오프라인에서도 동작) */
+let draftWorker = null, draftJob = 0;
+function getDraftWorker() {
+  if (draftWorker !== null) return draftWorker;
+  try {
+    const fns = [clamp, boxBlur, gaussLike, seededRandom, kmeansData, grayOf, rgbOf, drawLabelBoundaries, lineDraftData, shapeDraftData, valueDraftData, colorDraftData, draftData];
+    const src = fns.map(f => f.toString()).join('\n') + `
+      self.onmessage = (e) => {
+        const { job, stage, data, w, h, type, intensity } = e.data;
+        const out = draftData(stage, data, w, h, type, intensity);
+        self.postMessage({ job, out, w, h }, [out.buffer]);
+      };`;
+    draftWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+  } catch (err) {
+    console.warn('작업자를 만들 수 없어 직접 계산합니다', err);
+    draftWorker = false;
   }
+  return draftWorker;
+}
+function createDraftAsync(srcCanvas) {
+  const w = srcCanvas.width, h = srcCanvas.height;
+  const worker = getDraftWorker();
+  if (!worker) return Promise.resolve(createDraft(srcCanvas));
+  const job = ++draftJob;
+  const data = canvasData(srcCanvas);
+  return new Promise((resolve) => {
+    const onMsg = (e) => {
+      if (e.data.job !== job) return;
+      worker.removeEventListener('message', onMsg);
+      resolve(dataToCanvas(e.data.out, e.data.w, e.data.h));
+    };
+    worker.addEventListener('message', onMsg);
+    worker.onerror = () => { worker.removeEventListener('message', onMsg); draftWorker = false; resolve(createDraft(srcCanvas)); };
+    worker.postMessage({ job, stage: state.draftStage, data, w, h, type: state.outlineType, intensity: state.outlineIntensity }, [data.buffer]);
+  }).then(c => (job === draftJob ? c : null)); // 더 새로운 요청이 있으면 이 결과는 버림
 }
 
 /* =========================================================================
@@ -898,12 +1181,12 @@ function renderReference() {
 }
 
 function loadSourceCanvas(sourceCanvas, resetDrawing = true) {
-  const maxDim = 1000;
+  const maxDim = 1600; // 애플 펜슬로 확대해서 그려도 선이 선명하도록
   const ratio = Math.min(maxDim / sourceCanvas.width, maxDim / sourceCanvas.height, 1);
   state.canvasW = Math.round(sourceCanvas.width * ratio);
   state.canvasH = Math.round(sourceCanvas.height * ratio);
 
-  [state.originalCanvas, state.transformedCanvas, state.outlineCanvas, bgCanvas, drawCanvas].forEach(c => {
+  [state.originalCanvas, state.transformedCanvas, state.outlineCanvas, bgCanvas].forEach(c => {
     c.width = state.canvasW; c.height = state.canvasH;
   });
 
@@ -916,21 +1199,28 @@ function loadSourceCanvas(sourceCanvas, resetDrawing = true) {
   updateCompareUI();
 
   if (resetDrawing) {
-    drawCtx.clearRect(0, 0, state.canvasW, state.canvasH);
-    state.undoStack = [];
-    state.redoStack = [];
-    pushUndoSnapshot();
+    resetLayers();
+    resetUndo();
+    timelapseReset();
   }
 
   state.zoom = 1.0; state.panX = 0; state.panY = 0;
+  if (typeof clearPhotoPreviews === 'function') {
+    clearPhotoPreviews();
+    if (state.showPhotoPreview) { renderStyleGrid(); setTimeout(buildPhotoPreviews, 300); }
+  }
   fitCanvasStage();
   renderGrid();
   if (state.isOutlineMode) regenerateOutline(); else renderBackground();
   updatePhotoPalette();
 }
 
-function regenerateOutline() {
-  const outlined = createDraft(currentSource());
+async function regenerateOutline() {
+  $('outlineBusy') && $('outlineBusy').classList.remove('hidden');
+  const outlined = await createDraftAsync(currentSource());
+  if (!outlined) return; // 더 최신 요청이 처리 중
+  $('outlineBusy') && $('outlineBusy').classList.add('hidden');
+  if (outlined.width !== state.canvasW || outlined.height !== state.canvasH) return;
   const octx = getCtx(state.outlineCanvas);
   octx.clearRect(0, 0, state.canvasW, state.canvasH);
   octx.drawImage(outlined, 0, 0);
@@ -959,41 +1249,135 @@ function updatePhotoPalette() {
 /* =========================================================================
    10. 드로잉 (애플 펜슬 / 손가락) + Undo/Redo + 핀치 줌/팬
    ========================================================================= */
-function pushUndoSnapshot() {
-  if (state.undoStack.length >= 20) state.undoStack.shift();
-  state.undoStack.push(drawCanvas.toDataURL('image/png'));
+/* ---------- 실행 취소: 바뀐 영역만 저장 (50단계, 메모리·속도 절약) ---------- */
+const UNDO_MAX = 50;
+function cropImageData(full, x, y, w, h) {
+  const out = new ImageData(w, h);
+  const fw = full.width;
+  for (let row = 0; row < h; row++) {
+    const s0 = ((y + row) * fw + x) * 4;
+    out.data.set(full.data.subarray(s0, s0 + w * 4), row * w * 4);
+  }
+  return out;
+}
+function recordChange(beforeFull, rect) {
+  const W = state.canvasW, H = state.canvasH;
+  const r = rect || { x: 0, y: 0, w: W, h: H };
+  const x = Math.max(0, Math.floor(r.x)), y = Math.max(0, Math.floor(r.y));
+  const w = Math.min(W, Math.ceil(r.x + r.w)) - x, h = Math.min(H, Math.ceil(r.y + r.h)) - y;
+  if (w <= 0 || h <= 0) return;
+  state.undoStack.push({ layer: activeLayer(), x, y, before: cropImageData(beforeFull, x, y, w, h), after: drawCtx.getImageData(x, y, w, h) });
+  if (state.undoStack.length > UNDO_MAX) state.undoStack.shift();
   state.redoStack = [];
   updateUndoButtons();
+  scheduleLayerThumbs();
+  timelapseCapture();
 }
-
+function resetUndo() { state.undoStack = []; state.redoStack = []; updateUndoButtons(); }
+function undo() {
+  const it = state.undoStack.pop(); if (!it) return;
+  it.layer.ctx.putImageData(it.before, it.x, it.y);
+  state.redoStack.push(it); updateUndoButtons(); scheduleLayerThumbs(); timelapseCapture();
+}
+function redo() {
+  const it = state.redoStack.pop(); if (!it) return;
+  it.layer.ctx.putImageData(it.after, it.x, it.y);
+  state.undoStack.push(it); updateUndoButtons(); scheduleLayerThumbs(); timelapseCapture();
+}
 function updateUndoButtons() {
-  $('btnUndo').disabled = state.undoStack.length <= 1;
+  $('btnUndo').disabled = state.undoStack.length === 0;
   $('btnRedo').disabled = state.redoStack.length === 0;
-}
-
-function restoreDrawSnapshot(dataUrl) {
-  const img = new Image();
-  img.onload = () => {
-    drawCtx.clearRect(0, 0, state.canvasW, state.canvasH);
-    drawCtx.drawImage(img, 0, 0);
-  };
-  img.src = dataUrl;
 }
 
 const touches = new Map();     // 손가락만 (핀치/팬 판정용)
 let strokePointerId = null;    // 지금 선을 긋고 있는 포인터
-let strokeBackup = null;       // 획 시작 전 그림 (핀치로 바뀌면 되돌림)
+let strokeBackup = null;       // 획 시작 전 그림 (핀치로 바뀌면 되돌림, 실행 취소용)
 let lastPt = null;
 let pinchStartDist = 0, pinchStartZoom = 1;
 let panStartCenter = null, panStartOffset = { x: 0, y: 0 };
 
 function getCanvasPoint(e) {
-  const rect = drawCanvas.getBoundingClientRect();
+  const rect = inputSurface.getBoundingClientRect();
   return { x: (e.clientX - rect.left) * (state.canvasW / rect.width), y: (e.clientY - rect.top) * (state.canvasH / rect.height) };
 }
 
-function pointerInfo(ev) {
-  return { type: ev.pointerType, pressure: ev.pressure, altitude: ev.altitudeAngle };
+/* ---------- 펜 입력 처리: 필압 곡선 · 필압 안정화 · 기울기 · 속도 ---------- */
+function penAngles(ev) {
+  let alt = ev.altitudeAngle, az = ev.azimuthAngle;
+  const tx = ev.tiltX || 0, ty = ev.tiltY || 0;
+  if (typeof alt !== 'number' || (alt >= Math.PI / 2 - 1e-3 && (tx || ty))) {
+    // altitudeAngle이 없는 브라우저: tiltX/Y로 계산
+    if (tx || ty) {
+      const tanx = Math.tan(tx * Math.PI / 180), tany = Math.tan(ty * Math.PI / 180);
+      alt = Math.atan(1 / Math.max(1e-6, Math.hypot(tanx, tany)));
+      az = Math.atan2(tany, tanx);
+    } else { alt = Math.PI / 2; az = 0; }
+  }
+  return { alt, az: typeof az === 'number' ? az : 0 };
+}
+// 감도 0~100 → 감마 2.0(세게 눌러야 진함) ~ 0.5(살짝만 눌러도 진함)
+function pressureCurve(p) {
+  const gamma = Math.pow(2, (50 - state.pen.sensitivity) / 50);
+  return Math.pow(Math.min(1, Math.max(0, p)), gamma);
+}
+
+const ink = { sm: null, raw: null, ctrl: null, prevMid: null, ps: 0.5, info: null, lastT: 0, lastRaw: null, speed: 0 };
+
+function makeInfo(ev, first) {
+  const isPen = ev.pointerType === 'pen';
+  let pr = 0.5;
+  if (isPen && ev.pressure > 0) {
+    const target = pressureCurve(ev.pressure);
+    // 필압 떨림을 부드럽게 (첫 점은 그대로)
+    ink.ps = first ? target : ink.ps + (target - ink.ps) * 0.45;
+    pr = Math.max(0.02, ink.ps);
+  }
+  const { alt, az } = state.pen.tilt ? penAngles(ev) : { alt: Math.PI / 2, az: 0 };
+  const raw = getCanvasPoint(ev);
+  const t = ev.timeStamp || performance.now();
+  if (!first && ink.lastRaw) {
+    const dt = Math.max(1, t - ink.lastT);
+    const v = Math.hypot(raw.x - ink.lastRaw.x, raw.y - ink.lastRaw.y) / dt; // 캔버스 px / ms
+    ink.speed = ink.speed + (v - ink.speed) * 0.3;
+  } else ink.speed = 0;
+  ink.lastRaw = raw; ink.lastT = t;
+  return { type: isPen ? 'pen' : ev.pointerType, pressure: isPen ? pr : 0, altitude: alt, azimuth: az, speed: ink.speed, raw };
+}
+
+/* ---------- 손떨림 보정 + 곡선 보간 (점과 점 사이를 2차 곡선으로) ---------- */
+function emitCurve(p, info) {
+  if (!ink.ctrl) { ink.ctrl = p; return; }
+  const a = ink.prevMid, c = ink.ctrl;
+  const b = { x: (c.x + p.x) / 2, y: (c.y + p.y) / 2 };
+  const len = Math.hypot(c.x - a.x, c.y - a.y) + Math.hypot(b.x - c.x, b.y - c.y);
+  const steps = Math.min(64, Math.max(1, Math.ceil(len / 1.5)));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps, u = 1 - t;
+    brushMove({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y }, info);
+  }
+  ink.prevMid = b; ink.ctrl = p;
+}
+function inputStart(ev) {
+  const info = makeInfo(ev, true);
+  const pt = info.raw;
+  ink.sm = pt; ink.raw = pt; ink.ctrl = null; ink.prevMid = pt; ink.info = info;
+  brushBeginStroke(pt, info);
+}
+function inputMove(ev) {
+  const info = makeInfo(ev, false);
+  const raw = info.raw;
+  // 손떨림 보정: 펜 끝을 고무줄로 끌듯이 따라감 (값이 클수록 매끈하지만 늦게 따라옴)
+  const k = 1 - Math.min(0.92, state.pen.stabilize / 100 * 0.92);
+  ink.sm = { x: ink.sm.x + (raw.x - ink.sm.x) * k, y: ink.sm.y + (raw.y - ink.sm.y) * k };
+  ink.raw = raw; ink.info = info;
+  emitCurve(ink.sm, info);
+}
+function inputEnd() {
+  // 보정 때문에 뒤처진 끝부분을 실제 펜 위치까지 이어 줌
+  if (ink.raw && ink.info) {
+    emitCurve(ink.raw, ink.info);
+    if (ink.ctrl) brushMove(ink.ctrl, ink.info);
+  }
 }
 
 function beginStroke(e) {
@@ -1003,18 +1387,24 @@ function beginStroke(e) {
   if (b.action) {
     // 채우기·스포이트는 누르는 순간 한 번 실행
     if (b.id === 'eyedropper') eyedropAt(pt);
-    else if (floodFillAt(pt)) pushUndoSnapshot();
+    else {
+      const before = drawCtx.getImageData(0, 0, state.canvasW, state.canvasH);
+      if (floodFillAt(pt)) { applyAlphaLock(activeLayer(), before, null); recordChange(before, null); }
+    }
     return;
   }
+  if (!b.erase && b.eng !== 'smudge') pushColorHistory(state.color);
   strokePointerId = e.pointerId;
   strokeBackup = drawCtx.getImageData(0, 0, state.canvasW, state.canvasH);
-  try { drawCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  try { inputSurface.setPointerCapture(e.pointerId); } catch (_) {}
   lastPt = pt;
-  brushBeginStroke(pt, pointerInfo(e));
+  hideBrushCursor();
+  inputStart(e);
 }
 
 function cancelStroke() {
   if (strokePointerId === null) return;
+  clearPrediction();
   brushCancelStroke();
   if (strokeBackup) drawCtx.putImageData(strokeBackup, 0, 0);
   strokePointerId = null; strokeBackup = null; lastPt = null;
@@ -1022,9 +1412,13 @@ function cancelStroke() {
 
 function finishStroke() {
   if (strokePointerId === null) return;
+  clearPrediction();
+  inputEnd();
+  const bounds = brushStrokeBounds();
   brushEndStroke();
+  applyAlphaLock(activeLayer(), strokeBackup, bounds);
+  if (strokeBackup) recordChange(strokeBackup, bounds);
   strokePointerId = null; strokeBackup = null; lastPt = null;
-  pushUndoSnapshot();
 }
 
 function startPinch() {
@@ -1035,12 +1429,55 @@ function startPinch() {
   panStartOffset = { x: state.panX, y: state.panY };
 }
 
+/* ---------- 손가락 제스처: 두 손가락 탭 = 실행 취소, 세 손가락 탭 = 다시 실행 ---------- */
+const tapGesture = { start: 0, max: 0, moved: false, origin: new Map() };
+function gestureDown(e) {
+  if (touches.size === 1) { tapGesture.start = performance.now(); tapGesture.max = 1; tapGesture.moved = false; tapGesture.origin = new Map(); }
+  tapGesture.max = Math.max(tapGesture.max, touches.size);
+  tapGesture.origin.set(e.pointerId, { x: e.clientX, y: e.clientY });
+}
+function gestureMove(e) {
+  const o = tapGesture.origin.get(e.pointerId);
+  if (o && Math.hypot(e.clientX - o.x, e.clientY - o.y) > 12) tapGesture.moved = true;
+}
+function gestureUp() {
+  if (touches.size !== 0 || !state.pen.gestures) return;
+  const quick = performance.now() - tapGesture.start < 350;
+  if (!quick || tapGesture.moved) return;
+  if (tapGesture.max === 2) { undo(); showToast('실행 취소 (두 손가락 탭)', 1000); }
+  else if (tapGesture.max === 3) { redo(); showToast('다시 실행 (세 손가락 탭)', 1000); }
+}
+
+/* ---------- 브러시 커서 (마우스 / 호버 지원 애플 펜슬) ---------- */
+const brushCursor = $('brushCursor');
+function showBrushCursor(e) {
+  if (!state.pen.cursor || brushDef().action) { hideBrushCursor(); return; }
+  const rect = inputSurface.getBoundingClientRect();
+  if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) { hideBrushCursor(); return; }
+  const vp = canvasViewport.getBoundingClientRect();
+  const b = brushDef();
+  const mul = b.erase ? 1.6 : (b.eng === 'airbrush' || b.eng === 'spray' ? 2 : 1);
+  const d = Math.max(4, brushSize() * mul * (rect.width / state.canvasW));
+  brushCursor.style.width = brushCursor.style.height = `${d}px`;
+  brushCursor.style.transform = `translate(${e.clientX - vp.left - d / 2}px, ${e.clientY - vp.top - d / 2}px)`;
+  brushCursor.classList.remove('hidden');
+}
+function hideBrushCursor() { brushCursor.classList.add('hidden'); }
+
+function setPencilOnly(on, silent) {
+  state.isPencilOnly = on;
+  $('btnPencilOnly').classList.toggle('active-purple', on);
+  $('pencilOnlyLabel').textContent = on ? '펜슬 전용' : '손가락 허용';
+  if (!silent) showToast(on ? '애플 펜슬로만 그립니다 (손가락은 화면 이동)' : '손가락과 애플 펜슬 모두 그릴 수 있습니다');
+}
+
 canvasViewport.addEventListener('pointerdown', (e) => {
   if (state.isCompareMode) return;
-  if (e.target.closest('#brushPalette, #toolboxPanel, #btnZoomIn, #btnZoomOut, #btnZoomReset, #referencePip')) return;
+  if (e.target.closest('#brushPalette, #toolboxPanel, #penPanel, #colorPanel, #layerPanel, #exportMenu, #btnZoomIn, #btnZoomOut, #btnZoomReset, #referencePip')) return;
 
   if (e.pointerType === 'touch') {
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    gestureDown(e);
     if (touches.size === 2) {
       // 두 번째 손가락이 닿으면: 첫 손가락으로 찍힌 획을 지우고 핀치로 전환
       const firstIsTouchStroke = strokePointerId !== null && touches.has(strokePointerId);
@@ -1054,12 +1491,16 @@ canvasViewport.addEventListener('pointerdown', (e) => {
       if (strokePointerId === null) { panStartCenter = { x: e.clientX, y: e.clientY }; panStartOffset = { x: state.panX, y: state.panY }; }
       return;
     }
-    if (e.target === drawCanvas) beginStroke(e);
+    if (e.target === inputSurface) beginStroke(e);
     return;
   }
 
   // 펜슬 / 마우스
-  if (e.target !== drawCanvas) return;
+  if (e.pointerType === 'pen' && state.pen.autoPencil && !state.isPencilOnly) {
+    setPencilOnly(true, true);
+    showToast('애플 펜슬을 감지했습니다. 이제 손가락은 화면 이동에 씁니다. (펜 설정에서 끌 수 있음)', 3200);
+  }
+  if (e.target !== inputSurface) return;
   if (strokePointerId !== null && touches.has(strokePointerId)) cancelStroke(); // 손가락 획 대신 펜슬 우선
   if (strokePointerId === null) beginStroke(e);
 });
@@ -1067,21 +1508,22 @@ canvasViewport.addEventListener('pointerdown', (e) => {
 canvasViewport.addEventListener('pointermove', (e) => {
   if (e.pointerId === strokePointerId && lastPt) {
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    for (const ev of (events.length ? events : [e])) {
-      const pt = getCanvasPoint(ev);
-      brushMove(pt, pointerInfo(ev));
-      lastPt = pt;
-    }
+    for (const ev of (events.length ? events : [e])) inputMove(ev);
+    lastPt = ink.raw;
+    drawPrediction(e);
     return;
   }
+  if (e.pointerType !== 'touch') { if (strokePointerId === null) showBrushCursor(e); return; }
   if (!touches.has(e.pointerId) || strokePointerId !== null) return;
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  gestureMove(e);
 
   if (touches.size === 2 && pinchStartDist > 0) {
     const pts = Array.from(touches.values());
     const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    state.zoom = Math.min(6.0, Math.max(0.5, pinchStartZoom * (dist / pinchStartDist)));
     const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    if (!tapGesture.moved) return; // 탭인지 확인될 때까지 화면을 흔들지 않음
+    state.zoom = Math.min(8.0, Math.max(0.5, pinchStartZoom * (dist / pinchStartDist)));
     state.panX = panStartOffset.x + (center.x - panStartCenter.x);
     state.panY = panStartOffset.y + (center.y - panStartCenter.y);
     updateStageTransform();
@@ -1093,6 +1535,7 @@ canvasViewport.addEventListener('pointermove', (e) => {
     updateStageTransform();
   }
 });
+canvasViewport.addEventListener('pointerleave', hideBrushCursor);
 
 function endPointer(e) {
   if (e.pointerId === strokePointerId) finishStroke();
@@ -1101,11 +1544,10 @@ function endPointer(e) {
     if (touches.size === 1 && state.isPencilOnly) {
       const [pt] = touches.values();
       panStartCenter = { x: pt.x, y: pt.y }; panStartOffset = { x: state.panX, y: state.panY };
-    } else if (touches.size !== 1) {
-      panStartCenter = null;
     } else {
       panStartCenter = null; // 핀치 후 남은 한 손가락은 아무것도 하지 않음
     }
+    gestureUp();
   }
 }
 canvasViewport.addEventListener('pointerup', endPointer);
@@ -1211,7 +1653,7 @@ function createMergedCanvas(forExport = true) {
   m.width = state.canvasW; m.height = state.canvasH;
   const mctx = m.getContext('2d');
   paintBackground(mctx, forExport);
-  mctx.drawImage(drawCanvas, 0, 0);
+  compositeLayers(mctx);
   return m;
 }
 
@@ -1234,7 +1676,8 @@ async function saveCurrentProject() {
       hasTransformed: state.hasTransformed,
       originalData: state.originalCanvas.toDataURL('image/jpeg', 0.9),
       transformedData: state.hasTransformed ? state.transformedCanvas.toDataURL('image/jpeg', 0.9) : null,
-      drawingData: drawCanvas.toDataURL('image/png'),
+      drawingData: (() => { const c = document.createElement('canvas'); c.width = state.canvasW; c.height = state.canvasH; compositeLayers(c.getContext('2d')); return c.toDataURL('image/png'); })(),
+      layers: serializeLayers(),
       thumbnail: thumb.toDataURL('image/jpeg', 0.78)
     });
     state.currentProjectId = id;
@@ -1321,12 +1764,13 @@ async function loadProjectFromGallery(p) {
       if (state.isOutlineMode) regenerateOutline(); else renderBackground();
       updatePhotoPalette();
     }
-    if (p.drawingData) {
-      const dImg = await loadImage(p.drawingData);
-      drawCtx.clearRect(0, 0, state.canvasW, state.canvasH);
-      drawCtx.drawImage(dImg, 0, 0, state.canvasW, state.canvasH);
-      state.undoStack = [];
-      pushUndoSnapshot();
+    if (p.layers && p.layers.length) {
+      await restoreLayers(p.layers);
+      resetUndo();
+    } else if (p.drawingData) {
+      // 레이어 기능 이전에 저장한 작품: 한 장짜리 레이어로
+      await restoreLayers([{ name: '레이어 1', data: p.drawingData }]);
+      resetUndo();
     }
     $('galleryModal').classList.add('hidden');
     showToast(`'${p.title}'을(를) 불러왔습니다.`);
@@ -1341,6 +1785,10 @@ async function loadProjectFromGallery(p) {
    ========================================================================= */
 const thumbCache = new Map();
 function getStyleThumb(style) {
+  if (state.showPhotoPreview) {
+    const pv = photoPreviews.get(`${state.engineMode}|${style.id}`);
+    if (pv) return pv;
+  }
   if (style.id === 'custom') return state.customStyleCanvas ? state.customStyleCanvas.toDataURL('image/jpeg', 0.8) : null;
   return thumbCache.get(style.id) || null;
 }
@@ -1356,7 +1804,7 @@ function buildThumbsLazily() {
     t.getContext('2d').drawImage(img, 0, 48, 384, 288, 0, 0, 160, 120);
     thumbCache.set(s.id, t.toDataURL('image/jpeg', 0.8));
     const el = document.querySelector(`[data-thumb="${s.id}"]`);
-    if (el) { el.src = thumbCache.get(s.id); el.style.opacity = '1'; }
+    if (el && !(state.showPhotoPreview && photoPreviews.has(`${state.engineMode}|${s.id}`))) { el.src = thumbCache.get(s.id); el.style.opacity = '1'; }
     (window.requestIdleCallback || ((f) => setTimeout(f, 30)))(step);
   };
   setTimeout(step, 400);
@@ -1369,7 +1817,7 @@ function renderCategories() {
     const btn = document.createElement('button');
     btn.textContent = cat;
     btn.className = `px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${state.selectedCategory === cat ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`;
-    btn.onclick = () => { state.selectedCategory = cat; renderCategories(); renderStyleGrid(); };
+    btn.onclick = () => { state.selectedCategory = cat; renderCategories(); renderStyleGrid(); if (state.showPhotoPreview) buildPhotoPreviews(); };
     wrap.appendChild(btn);
   });
 }
@@ -1424,12 +1872,26 @@ function selectStyle(style, customStrength = null) {
 function setEngineMode(mode) {
   state.engineMode = mode;
   document.querySelectorAll('#engineSeg button').forEach(b => b.classList.toggle('on', b.dataset.engine === mode));
-  $('qualityRow').classList.toggle('hidden', mode !== 'ai');
+  $('aiOptions').classList.toggle('hidden', mode !== 'ai');
   $('engineHint').textContent = mode === 'ai'
     ? '기기 안에서 AI가 사진을 다시 그립니다. 처음 한 번 모델(약 12MB)을 불러옵니다.'
     : '필터로 즉시 바꿉니다. 빠르지만 그림을 새로 그리지는 않습니다.';
   if (mode === 'filter' && state.selectedStyle.id === 'custom') selectStyle(STYLES[8]);
   else renderStyleGrid();
+  if (state.showPhotoPreview) buildPhotoPreviews();
+}
+
+function syncAIOptions() {
+  document.querySelectorAll('#qualitySeg button').forEach(x => x.classList.toggle('on', Number(x.dataset.q) === state.aiMaxSide));
+  document.querySelectorAll('#brushScaleSeg button').forEach(x => x.classList.toggle('on', Number(x.dataset.s) === state.ai.brushScale));
+  $('aiDetail').value = state.ai.detail; $('aiDetailVal').textContent = `${state.ai.detail}%`;
+  $('aiColorKeep').checked = state.ai.colorKeep;
+}
+// AI 옵션이 바뀌면 미리보기는 다시 만들어야 함
+function aiOptionChanged() {
+  saveSettings();
+  for (const k of [...photoPreviews.keys()]) if (k.startsWith('ai|')) photoPreviews.delete(k);
+  if (state.showPhotoPreview && state.engineMode === 'ai') { renderStyleGrid(); buildPhotoPreviews(); }
 }
 
 function initSwatches() {
@@ -1444,11 +1906,8 @@ function makeSwatch(hex) {
   b.dataset.color = hex;
   b.title = hex;
   b.onclick = () => {
-    state.color = hex;
-    $('customColorPicker').value = hex;
-    if (BRUSH_MAP[state.tool].erase || BRUSH_MAP[state.tool].action) selectBrushTool(state.lastDrawTool);
-    if (!$('toolboxPanel').classList.contains('hidden')) renderToolbox();
-    refreshSwatchSelection();
+    colorState.slot = 'main';
+    setColor(hex);
   };
   return b;
 }
@@ -1510,6 +1969,88 @@ async function applySelectedStyle() {
 }
 
 /* =========================================================================
+   14-1. 설정 저장 · 펜 설정 패널
+   ========================================================================= */
+const PEN_DEFAULTS = { sensitivity: 50, stabilize: 25, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true };
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('aas-settings') || '{}');
+    if (saved.pen) Object.assign(state.pen, saved.pen);
+    if (saved.ai) Object.assign(state.ai, saved.ai);
+    if (saved.aiMaxSide) state.aiMaxSide = saved.aiMaxSide;
+    if (saved.toolSizes) state.toolSizes = saved.toolSizes;
+    if (saved.toolOpacity) state.toolOpacity = saved.toolOpacity;
+    if (saved.recentTools) state.recentTools = saved.recentTools;
+  } catch (_) { /* 저장소를 못 쓰는 환경이면 기본값 */ }
+}
+function saveSettings() {
+  try { localStorage.setItem('aas-settings', JSON.stringify({ pen: state.pen, ai: state.ai, aiMaxSide: state.aiMaxSide, toolSizes: state.toolSizes, toolOpacity: state.toolOpacity, recentTools: state.recentTools })); } catch (_) {}
+}
+
+function drawPenCurve(markIn) {
+  const c = $('penCurve'), ctx = c.getContext('2d');
+  const W = c.width, H = c.height, pad = 10;
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = '#e5e5ea'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(pad, H - pad); ctx.lineTo(W - pad, pad); ctx.stroke();
+  ctx.strokeStyle = '#007aff'; ctx.lineWidth = 4;
+  ctx.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const x = i / 40, y = pressureCurve(x);
+    const px = pad + x * (W - 2 * pad), py = H - pad - y * (H - 2 * pad);
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  }
+  ctx.stroke();
+  if (typeof markIn === 'number') {
+    const y = pressureCurve(markIn);
+    ctx.fillStyle = '#ff3b30';
+    ctx.beginPath(); ctx.arc(pad + markIn * (W - 2 * pad), H - pad - y * (H - 2 * pad), 7, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function syncPenPanel() {
+  const p = state.pen;
+  $('penSens').value = p.sensitivity; $('penSensVal').textContent = p.sensitivity;
+  $('penStab').value = p.stabilize; $('penStabVal').textContent = p.stabilize;
+  $('penTilt').checked = p.tilt; $('penTaper').checked = p.taper; $('penAuto').checked = p.autoPencil;
+  $('penGestures').checked = p.gestures; $('penCursor').checked = p.cursor;
+  drawPenCurve();
+}
+
+function initPenPanel() {
+  $('btnPenSettings').onclick = () => { $('penPanel').classList.toggle('hidden'); syncPenPanel(); };
+  $('closePenPanel').onclick = () => $('penPanel').classList.add('hidden');
+  $('penSens').oninput = (e) => { state.pen.sensitivity = Number(e.target.value); $('penSensVal').textContent = e.target.value; drawPenCurve(); saveSettings(); if (!$('toolboxPanel').classList.contains('hidden')) renderToolbox(); };
+  $('penStab').oninput = (e) => { state.pen.stabilize = Number(e.target.value); $('penStabVal').textContent = e.target.value; saveSettings(); };
+  [['penTilt', 'tilt'], ['penTaper', 'taper'], ['penAuto', 'autoPencil'], ['penGestures', 'gestures'], ['penCursor', 'cursor']].forEach(([id, key]) => {
+    $(id).onchange = (e) => { state.pen[key] = e.target.checked; saveSettings(); if (key === 'cursor' && !e.target.checked) hideBrushCursor(); };
+  });
+  $('penReset').onclick = () => { Object.assign(state.pen, PEN_DEFAULTS); saveSettings(); syncPenPanel(); showToast('펜 설정을 기본값으로 되돌렸습니다.'); };
+
+  // 필압 테스트 칸: 실제 펜슬 값과 감도 적용 후 값을 보여 줌
+  const pad = $('penTestPad'), pctx = pad.getContext('2d');
+  let testing = false, last = null;
+  const pos = (e) => { const r = pad.getBoundingClientRect(); return { x: (e.clientX - r.left) * pad.width / r.width, y: (e.clientY - r.top) * pad.height / r.height }; };
+  pad.addEventListener('pointerdown', (e) => { testing = true; last = pos(e); pctx.clearRect(0, 0, pad.width, pad.height); try { pad.setPointerCapture(e.pointerId); } catch (_) {} e.stopPropagation(); });
+  pad.addEventListener('pointermove', (e) => {
+    if (!testing) return;
+    const p = pos(e);
+    const raw = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
+    const out = e.pointerType === 'pen' ? pressureCurve(raw) : 0.5;
+    const { alt } = penAngles(e);
+    pctx.strokeStyle = '#1c1c1e'; pctx.lineCap = 'round'; pctx.lineWidth = 1 + out * 16;
+    pctx.beginPath(); pctx.moveTo(last.x, last.y); pctx.lineTo(p.x, p.y); pctx.stroke();
+    last = p;
+    drawPenCurve(raw);
+    $('penTestInfo').textContent = e.pointerType === 'pen'
+      ? `펜슬 필압 ${raw.toFixed(2)} → 적용 ${out.toFixed(2)} · 기울기 ${Math.round(90 - alt * 180 / Math.PI)}°`
+      : '손가락·마우스는 필압이 없어 중간값(0.5)으로 그립니다.';
+  });
+  const stop = () => { testing = false; };
+  pad.addEventListener('pointerup', stop); pad.addEventListener('pointercancel', stop);
+}
+
+/* =========================================================================
    15. 이벤트 연결
    ========================================================================= */
 function readImageFile(file) {
@@ -1554,6 +2095,7 @@ $('styleInput').onchange = async (e) => {
     c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
     state.customStyleCanvas = c;
     state.customStyleStamp = Date.now();
+    for (const k of [...photoPreviews.keys()]) if (k.endsWith('|custom')) photoPreviews.delete(k);
     if (state.engineMode !== 'ai') setEngineMode('ai');
     selectStyle(CUSTOM_STYLE);
     showToast('이 그림의 화풍으로 바꿀 준비가 됐습니다. "입히기"를 누르세요.');
@@ -1585,31 +2127,18 @@ $('btnSamples').onclick = () => {
 };
 $('closeSampleModal').onclick = () => $('sampleModal').classList.add('hidden');
 
-$('btnUndo').onclick = () => {
-  if (state.undoStack.length <= 1) return;
-  state.redoStack.push(state.undoStack.pop());
-  restoreDrawSnapshot(state.undoStack[state.undoStack.length - 1]);
-  updateUndoButtons();
-};
-$('btnRedo').onclick = () => {
-  if (state.redoStack.length === 0) return;
-  const snap = state.redoStack.pop();
-  state.undoStack.push(snap);
-  restoreDrawSnapshot(snap);
-  updateUndoButtons();
-};
+$('btnUndo').onclick = undo;
+$('btnRedo').onclick = redo;
 $('btnClearDraw').onclick = () => {
+  const before = drawCtx.getImageData(0, 0, state.canvasW, state.canvasH);
   drawCtx.clearRect(0, 0, state.canvasW, state.canvasH);
-  pushUndoSnapshot();
+  recordChange(before, null);
+  showToast(`'${activeLayer().name}'에 그린 것을 지웠습니다. 실행 취소로 되돌릴 수 있습니다.`);
+  return;
   showToast('그린 선을 모두 지웠습니다. 실행 취소로 되돌릴 수 있습니다.');
 };
 
-$('btnPencilOnly').onclick = (e) => {
-  state.isPencilOnly = !state.isPencilOnly;
-  e.currentTarget.classList.toggle('active-purple', state.isPencilOnly);
-  $('pencilOnlyLabel').textContent = state.isPencilOnly ? '펜슬 전용' : '손가락 허용';
-  showToast(state.isPencilOnly ? '애플 펜슬로만 그립니다 (손가락은 화면 이동)' : '손가락과 애플 펜슬 모두 그릴 수 있습니다');
-};
+$('btnPencilOnly').onclick = () => setPencilOnly(!state.isPencilOnly);
 
 // 초안 모드
 function setOutlineMode(on) {
@@ -1686,9 +2215,21 @@ document.querySelectorAll('#engineSeg button').forEach(b => { b.onclick = () => 
 document.querySelectorAll('#qualitySeg button').forEach(b => {
   b.onclick = () => {
     state.aiMaxSide = Number(b.dataset.q);
-    document.querySelectorAll('#qualitySeg button').forEach(x => x.classList.toggle('on', x === b));
+    syncAIOptions(); saveSettings();
+    if (state.aiMaxSide >= 1024) showToast('최고 해상도는 최신 iPad에서 권장합니다. 오래된 기기에서는 느리거나 실패할 수 있습니다.', 3500);
   };
 });
+document.querySelectorAll('#brushScaleSeg button').forEach(b => {
+  b.onclick = () => { state.ai.brushScale = Number(b.dataset.s); syncAIOptions(); aiOptionChanged(); };
+});
+$('aiDetail').oninput = (e) => { state.ai.detail = Number(e.target.value); $('aiDetailVal').textContent = `${e.target.value}%`; };
+$('aiDetail').onchange = aiOptionChanged;
+$('aiColorKeep').onchange = (e) => { state.ai.colorKeep = e.target.checked; aiOptionChanged(); };
+$('btnPreviewStyles').onclick = () => {
+  state.showPhotoPreview = !state.showPhotoPreview;
+  renderStyleGrid();
+  if (state.showPhotoPreview) buildPhotoPreviews(); else { previewJob++; updatePreviewButton(); }
+};
 $('strengthSlider').oninput = (e) => {
   state.strength = Number(e.target.value);
   $('strengthVal').textContent = `${state.strength}%`;
@@ -1715,10 +2256,11 @@ function syncToolboxButton() {
   $('btnToolbox').style.color = open ? '#fff' : '';
 }
 $('closeToolbox').onclick = () => { $('toolboxPanel').classList.add('hidden'); syncToolboxButton(); };
-$('customColorPicker').oninput = (e) => { state.color = e.target.value; refreshSwatchSelection(); };
-$('customColorPicker').onchange = () => { if (!$('toolboxPanel').classList.contains('hidden')) renderToolbox(); };
+
 $('brushSize').oninput = (e) => { state.toolSizes[state.tool] = Number(e.target.value); $('brushSizeVal').textContent = e.target.value; };
-$('brushOpacity').oninput = (e) => { state.brushOpacity = Number(e.target.value) / 100; };
+$('brushSize').onchange = () => saveSettings();
+$('brushOpacity').oninput = (e) => { state.brushOpacity = Number(e.target.value) / 100; state.toolOpacity[state.tool] = state.brushOpacity; };
+$('brushOpacity').onchange = () => saveSettings();
 
 $('btnZoomIn').onclick = () => { state.zoom = Math.min(6.0, state.zoom + 0.25); updateStageTransform(); };
 $('btnZoomOut').onclick = () => { state.zoom = Math.max(0.5, state.zoom - 0.25); updateStageTransform(); };
@@ -1733,9 +2275,24 @@ $('btnNewWork').onclick = () => {
   $('galleryModal').classList.add('hidden');
   showToast('새 작업 캔버스를 열었습니다.');
 };
-$('cancelRename').onclick = () => $('renameModal').classList.add('hidden');
+$('cancelRename').onclick = () => { renamingLayer = null; namingBrush = false; $('renameModal').querySelector('h3').textContent = '작품 이름 변경'; $('renameModal').classList.add('hidden'); };
 $('confirmRename').onclick = async () => {
   const newName = $('renameInput').value.trim();
+  if (namingBrush) {
+    namingBrush = false;
+    $('renameModal').classList.add('hidden');
+    $('renameModal').querySelector('h3').textContent = '작품 이름 변경';
+    createCustomBrush(newName, pendingBrushKeepColor);
+    return;
+  }
+  if (renamingLayer) {
+    if (newName) renamingLayer.name = newName;
+    renamingLayer = null;
+    $('renameModal').classList.add('hidden');
+    $('renameModal').querySelector('h3').textContent = '작품 이름 변경';
+    renderLayerPanel();
+    return;
+  }
   if (newName && renamingProjectId) {
     const all = await GalleryDB.getAll();
     const target = all.find(x => x.id === renamingProjectId);
@@ -1750,24 +2307,6 @@ $('confirmRename').onclick = async () => {
   openGalleryModal();
 };
 
-// 그림 저장: iPad에서는 공유 시트(사진 앱에 저장 가능), 그 외에는 PNG 다운로드
-$('btnExportPNG').onclick = async () => {
-  const merged = createMergedCanvas(true);
-  const name = `AIArtStudio_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
-  const blob = await new Promise(r => merged.toBlob(r, 'image/png'));
-  const file = new File([blob], name, { type: 'image/png' });
-  const isTouch = navigator.maxTouchPoints > 1;
-  if (isTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: '내 그림' }); return; }
-    catch (err) { if (err && err.name === 'AbortError') return; }
-  }
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.download = name; link.href = url; link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-  showToast('PNG 이미지로 저장했습니다.');
-};
-
 window.addEventListener('resize', fitCanvasStage);
 
 // 오프라인 캐시 (https 또는 localhost에서만 동작)
@@ -1776,8 +2315,14 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 
 window.addEventListener('load', () => {
+  loadSettings();
+  loadCustomBrushes();
+  initPenPanel();
+  syncAIOptions();
   initSwatches();
-  useRealTarget();
+  initColorSystem();
+  initLayerPanel();
+  initExport();
   selectBrushTool('pencil_hb');
   renderCategories();
   selectStyle(STYLES[8]);

@@ -1,11 +1,14 @@
 // 오프라인 캐시: 앱 파일과 AI 모델을 모두 기기에 저장해 인터넷 없이 동작
 // 파일을 고치면 CACHE 이름의 숫자를 올려야 iPad가 새 버전을 받습니다.
-const CACHE = 'ai-art-studio-v3';
+const CACHE = 'ai-art-studio-v5';
 const ASSETS = [
   "./",
   "./app.css",
   "./app.js",
   "./brushes.js",
+  "./colors.js",
+  "./layers.js",
+  "./export.js",
   "./icons/icon-180.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

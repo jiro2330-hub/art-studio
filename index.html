@@ -36,7 +36,7 @@
       background-image: radial-gradient(rgba(0,0,0,0.06) 1px, transparent 1px);
       background-size: 20px 20px;
     }
-    #drawCanvas { touch-action: none; cursor: crosshair; }
+    #inputSurface { touch-action: none; }
 
     input[type="range"] {
       -webkit-appearance: none; appearance: none;
@@ -76,6 +76,7 @@
     .seg-green > button { color: rgba(6,78,59,0.75); }
     .seg-green > button.on { color: #065f46; }
 
+    input[type="range"].cp-slider { height: 14px; border: 1px solid rgba(0,0,0,0.12); }
     .swatch { width: 24px; height: 24px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.2); flex-shrink: 0; transition: transform 0.12s; }
     .swatch.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #007aff; }
 
@@ -156,10 +157,17 @@
       </button>
       <button id="btnExportPNG" class="tool-btn bg-blue-600 text-white hover:bg-blue-700" title="완성된 그림 저장/공유">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span>그림 저장</span>
+        <span>그림 저장 ▾</span>
       </button>
     </div>
   </header>
+
+  <!-- 저장 메뉴 -->
+  <div id="exportMenu" class="hidden fixed right-3 z-50 glass-bar rounded-2xl w-[260px] p-1.5 text-sm" style="top:calc(56px + env(safe-area-inset-top))">
+    <button id="exportFull" class="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5"><div class="font-semibold">🖼 그림 PNG</div><div class="text-[11px] text-gray-500">보이는 그대로 (배경 보기 설정 반영)</div></button>
+    <button id="exportTransparent" class="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5"><div class="font-semibold">🫥 내 그림만 투명 PNG</div><div class="text-[11px] text-gray-500">배경 없이 레이어만 — 다른 앱에서 겹쳐 쓰기 좋음</div></button>
+    <button id="exportTimelapse" class="w-full text-left px-3 py-2.5 rounded-xl hover:bg-black/5"><div class="font-semibold">🎬 타임랩스 영상</div><div id="exportTimelapseInfo" class="text-[11px] text-gray-500">그리기 시작하면 자동 기록</div></button>
+  </div>
 
   <!-- 2. 초안 모드 컨트롤 바 -->
   <div id="outlineBar" class="hidden bg-emerald-50/95 border-b border-emerald-200 px-4 py-2 flex items-center gap-4 text-xs z-20 shrink-0 overflow-x-auto no-scrollbar">
@@ -190,6 +198,8 @@
       <span id="outlineOpacityVal" class="font-mono text-emerald-800 w-8">35%</span>
     </div>
 
+    <span id="outlineBusy" class="hidden text-[11px] text-emerald-700 shrink-0">밑그림 계산 중…</span>
+
     <label class="inline-flex items-center gap-2 cursor-pointer font-medium text-emerald-950 shrink-0">
       <input type="checkbox" id="chkReference" class="w-4 h-4 accent-emerald-600 rounded" />
       <span>참고 사진</span>
@@ -207,9 +217,11 @@
     <main id="canvasViewport" class="flex-1 relative overflow-hidden flex items-center justify-center">
       <div id="canvasStage" class="relative bg-white rounded-lg shadow-xl overflow-hidden origin-center" style="width: 720px; height: 540px;">
         <canvas id="bgCanvas" class="absolute inset-0 w-full h-full block"></canvas>
-        <canvas id="drawCanvas" class="absolute inset-0 w-full h-full block"></canvas>
+        <div id="layerStack" class="absolute inset-0"></div>
         <canvas id="strokeCanvas" class="hidden absolute inset-0 w-full h-full block pointer-events-none"></canvas>
+        <canvas id="predictCanvas" class="absolute inset-0 w-full h-full block pointer-events-none"></canvas>
         <canvas id="gridCanvas" class="absolute inset-0 w-full h-full block pointer-events-none"></canvas>
+        <div id="inputSurface" class="absolute inset-0" style="touch-action:none;cursor:crosshair"></div>
 
         <div id="compareOverlay" class="hidden absolute inset-0 z-20 cursor-ew-resize" style="touch-action: none;">
           <div id="compareBeforeClip" class="absolute inset-y-0 left-0 overflow-hidden" style="width: 50%;">
@@ -241,11 +253,15 @@
       <div id="brushPalette" class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 glass-bar rounded-2xl px-3 py-2 flex items-center gap-2.5 max-w-[94%] overflow-x-auto no-scrollbar">
         <div id="quickTools" class="flex items-center gap-1 bg-black/5 p-1 rounded-xl shrink-0"></div>
         <button id="btnToolbox" class="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-black/5 text-gray-800 hover:bg-black/10 transition">🎨 도구함 ▾</button>
+        <button id="btnLayers" class="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-black/5 text-gray-800 hover:bg-black/10 transition" title="레이어">🗂 <span id="layerBtnLabel">레이어</span></button>
+        <button id="btnPenSettings" class="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-black/5 text-gray-800 hover:bg-black/10 transition" title="필압·손떨림 보정·제스처 설정">⚙️ 펜 설정</button>
 
         <div class="w-px h-6 bg-black/10 shrink-0"></div>
 
         <div id="colorSwatches" class="flex items-center gap-1.5 shrink-0"></div>
-        <input type="color" id="customColorPicker" value="#1c1c1e" class="w-7 h-7 rounded-full border-0 bg-transparent cursor-pointer shrink-0" title="사용자 색상" />
+        <button id="activeColorBtn" class="relative w-9 h-9 rounded-full border-2 border-white shrink-0" style="background:#1c1c1e;box-shadow:0 0 0 1px rgba(0,0,0,0.25),0 2px 6px rgba(0,0,0,0.2)" title="색 고르기 (디스크·슬라이더·하모니·중간색·팔레트)">
+          <span id="activeSubChip" class="absolute -right-1 -bottom-1 w-4 h-4 rounded-full border-2 border-white" style="background:#ffffff;box-shadow:0 0 0 1px rgba(0,0,0,0.25)" title="보조 색 (누르면 주 색과 바꿈)"></span>
+        </button>
 
         <div class="w-px h-6 bg-black/10 shrink-0"></div>
         <div class="flex items-center gap-1.5 shrink-0">
@@ -275,6 +291,127 @@
         <div id="toolboxBody" class="p-3 overflow-y-auto space-y-3"></div>
       </div>
 
+      <!-- 색 선택 패널 -->
+      <div id="colorPanel" class="hidden absolute bottom-20 left-4 z-30 glass-bar rounded-2xl w-[372px] max-w-[94%] max-h-[78%] flex flex-col overflow-hidden">
+        <div class="px-3 py-2.5 flex items-center gap-2 border-b border-black/10 shrink-0">
+          <button id="cpMain" class="w-9 h-9 rounded-lg border border-black/20 ring-blue-600 ring-offset-2" title="주 색"></button>
+          <button id="cpSwap" class="w-7 h-7 rounded-full hover:bg-black/10 text-gray-600" title="주 색 ↔ 보조 색">⇄</button>
+          <button id="cpSub" class="w-9 h-9 rounded-lg border border-black/20 ring-blue-600 ring-offset-2" title="보조 색"></button>
+          <input id="cpHex" class="w-24 px-2 py-1.5 rounded-lg border border-gray-300 text-xs font-mono" style="user-select:text;-webkit-user-select:text" />
+          <button id="cpEyedrop" class="w-8 h-8 rounded-lg hover:bg-black/10" title="캔버스에서 색 가져오기">💉</button>
+          <div class="flex-1"></div>
+          <button id="closeColorPanel" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-gray-500">✕</button>
+        </div>
+        <div class="px-3 pt-2 shrink-0">
+          <div id="cpTabs" class="seg w-full">
+            <button data-tab="disc" class="flex-1 on">디스크</button>
+            <button data-tab="sliders" class="flex-1">슬라이더</button>
+            <button data-tab="harmony" class="flex-1">하모니</button>
+            <button data-tab="mix" class="flex-1">중간색</button>
+            <button data-tab="palettes" class="flex-1">팔레트</button>
+          </div>
+        </div>
+        <div class="p-3 overflow-y-auto flex-1 min-h-0">
+          <div id="cpTab_disc" class="flex flex-col items-center gap-1">
+            <canvas id="cpDisc" style="width:280px;height:280px;touch-action:none"></canvas>
+            <div class="text-[11px] text-gray-400">바깥 고리 = 색상, 안쪽 = 채도(가로)·명도(세로) · 두 번 탭하면 깔끔한 값으로 맞춤</div>
+          </div>
+          <div id="cpTab_sliders" class="hidden space-y-2.5"></div>
+          <div id="cpTab_harmony" class="hidden space-y-2">
+            <div id="cpHarmonyTypes" class="seg w-full">
+              <button data-h="complementary" class="flex-1">보색</button>
+              <button data-h="split" class="flex-1">분할 보색</button>
+              <button data-h="analogous" class="flex-1">유사색</button>
+              <button data-h="triadic" class="flex-1">삼각</button>
+              <button data-h="tetradic" class="flex-1">사각</button>
+            </div>
+            <div class="flex justify-center"><canvas id="cpHarmony" width="220" height="220" style="width:220px;height:220px;touch-action:none"></canvas></div>
+            <div class="flex items-center gap-2 text-[11px]"><span class="font-semibold text-gray-600 w-8">명도</span><input type="range" id="cpHarmonyV" min="0" max="100" class="flex-1" /></div>
+            <div id="cpHarmonySwatches" class="flex gap-1.5"></div>
+          </div>
+          <div id="cpTab_mix" class="hidden space-y-2">
+            <div class="text-[11px] text-gray-500">네 모서리 색 사이를 물감 섞듯 나눠 보여 줍니다. 색을 고른 뒤 아래 버튼으로 모서리에 넣으세요.</div>
+            <div id="cpMixGrid" class="grid gap-1"></div>
+            <div id="cpMixCorners" class="grid grid-cols-4 gap-1.5 text-[11px]">
+              <button data-c="0" class="flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100"><span class="w-3.5 h-3.5 rounded-sm border border-black/20"></span>왼쪽 위</button>
+              <button data-c="1" class="flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100"><span class="w-3.5 h-3.5 rounded-sm border border-black/20"></span>오른쪽 위</button>
+              <button data-c="2" class="flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100"><span class="w-3.5 h-3.5 rounded-sm border border-black/20"></span>왼쪽 아래</button>
+              <button data-c="3" class="flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100"><span class="w-3.5 h-3.5 rounded-sm border border-black/20"></span>오른쪽 아래</button>
+            </div>
+          </div>
+          <div id="cpTab_palettes" class="hidden space-y-3"></div>
+        </div>
+        <div class="px-3 py-2 border-t border-black/10 shrink-0">
+          <div class="text-[11px] font-semibold text-gray-500 mb-1">최근 쓴 색</div>
+          <div id="cpHistory" class="flex gap-1 overflow-x-auto no-scrollbar"></div>
+        </div>
+      </div>
+
+      <!-- 레이어 -->
+      <div id="layerPanel" class="hidden absolute bottom-20 right-4 z-30 glass-bar rounded-2xl w-[320px] max-w-[94%] max-h-[78%] flex flex-col overflow-hidden">
+        <div class="px-4 py-2.5 flex items-center justify-between border-b border-black/10 shrink-0">
+          <div class="text-sm font-bold">레이어 <span id="layerCount" class="text-[11px] font-medium text-gray-500 ml-1"></span></div>
+          <button id="closeLayerPanel" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-gray-500">✕</button>
+        </div>
+        <div id="layerList" class="p-2 space-y-1.5 overflow-y-auto flex-1 min-h-0"></div>
+        <div class="p-3 border-t border-black/10 space-y-2.5 text-xs shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-gray-700 w-12">불투명도</span>
+            <input type="range" id="layerOpacity" min="0" max="100" value="100" class="flex-1" />
+            <span id="layerOpacityVal" class="font-mono w-9 text-right text-blue-600">100%</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-gray-700 w-12">혼합</span>
+            <select id="layerBlend" class="flex-1 px-2 py-1.5 rounded-lg border border-gray-300 bg-white text-xs"></select>
+          </div>
+          <div class="grid grid-cols-4 gap-1.5">
+            <button id="layerAdd" class="py-1.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-40">＋ 새로</button>
+            <button id="layerDup" class="py-1.5 rounded-lg bg-gray-100 font-semibold disabled:opacity-40">복제</button>
+            <button id="layerUp" class="py-1.5 rounded-lg bg-gray-100 font-semibold disabled:opacity-40">▲ 위로</button>
+            <button id="layerDown" class="py-1.5 rounded-lg bg-gray-100 font-semibold disabled:opacity-40">▼ 아래로</button>
+            <button id="layerMerge" class="py-1.5 rounded-lg bg-gray-100 font-semibold disabled:opacity-40">아래와 합치기</button>
+            <button id="layerRename" class="py-1.5 rounded-lg bg-gray-100 font-semibold">이름</button>
+            <button id="layerClear" class="py-1.5 rounded-lg bg-gray-100 font-semibold">비우기</button>
+            <button id="layerDelete" class="py-1.5 rounded-lg bg-red-50 text-red-600 font-semibold disabled:opacity-40">삭제</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 펜 설정 -->
+      <div id="penPanel" class="hidden absolute bottom-20 right-4 z-30 glass-bar rounded-2xl w-[360px] max-w-[94%] max-h-[75%] flex flex-col overflow-hidden">
+        <div class="px-4 py-2.5 flex items-center justify-between border-b border-black/10 shrink-0">
+          <div class="text-sm font-bold">펜 설정 <span class="text-[11px] font-medium text-gray-500 ml-1">기기에 자동 저장됩니다</span></div>
+          <button id="closePenPanel" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-gray-500">✕</button>
+        </div>
+        <div class="p-4 overflow-y-auto space-y-4 text-xs">
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">필압 감도</span><span id="penSensVal" class="font-mono text-blue-600">50</span></div>
+            <input type="range" id="penSens" min="0" max="100" value="50" class="w-full" />
+            <div class="flex justify-between text-[11px] text-gray-400"><span>세게 눌러야 진하게</span><span>살짝만 눌러도 진하게</span></div>
+            <div class="flex gap-3 items-center">
+              <canvas id="penCurve" width="180" height="120" class="rounded-lg bg-white border border-black/10" style="width:90px;height:60px"></canvas>
+              <canvas id="penTestPad" width="440" height="120" class="flex-1 rounded-lg bg-white border border-dashed border-gray-300" style="height:60px;touch-action:none"></canvas>
+            </div>
+            <div id="penTestInfo" class="text-[11px] text-gray-500">오른쪽 칸에 펜슬로 그어 보면 필압·기울기가 표시됩니다.</div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">손떨림 보정</span><span id="penStabVal" class="font-mono text-blue-600">25</span></div>
+            <input type="range" id="penStab" min="0" max="100" value="25" class="w-full" />
+            <div class="flex justify-between text-[11px] text-gray-400"><span>즉각 반응</span><span>매끈한 선 (조금 늦게 따라옴)</span></div>
+          </div>
+          <div class="space-y-2">
+            <label class="flex items-start gap-2"><input type="checkbox" id="penTilt" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>기울기 음영</b><br/><span class="text-gray-500">펜슬을 눕히면 연필·색연필·목탄이 옆면처럼 넓고 연하게 칠해짐</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penTaper" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>획 시작 가늘게</b><br/><span class="text-gray-500">펜·붓이 종이에 닿는 순간처럼 시작 부분을 가늘게</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penAuto" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>펜슬 감지 시 손가락은 화면 이동</b><br/><span class="text-gray-500">손바닥·손가락이 닿아도 선이 그어지지 않음</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penGestures" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>탭 제스처</b><br/><span class="text-gray-500">두 손가락 탭 = 실행 취소, 세 손가락 탭 = 다시 실행</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penCursor" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>브러시 크기 커서</b><br/><span class="text-gray-500">마우스·호버 지원 펜슬을 화면 위에 띄우면 굵기 원 표시</span></span></label>
+          </div>
+          <button id="penReset" class="w-full py-2 rounded-lg bg-gray-100 text-gray-700 font-semibold">기본값으로</button>
+        </div>
+      </div>
+
+      <div id="brushCursor" class="hidden absolute left-0 top-0 z-10 pointer-events-none rounded-full" style="border:1px solid rgba(0,0,0,0.65);box-shadow:0 0 0 1px rgba(255,255,255,0.8);"></div>
+
       <!-- 처리 중 오버레이 -->
       <div id="processingOverlay" class="hidden absolute inset-0 z-30 bg-black/40 backdrop-blur-sm flex items-center justify-center">
         <div class="bg-white/95 rounded-2xl p-6 w-72 shadow-2xl text-center space-y-3">
@@ -296,6 +433,7 @@
           <button data-engine="filter" class="flex-1">빠른 필터</button>
         </div>
         <div id="engineHint" class="text-[11px] text-gray-500 leading-snug">기기 안에서 AI가 사진을 다시 그립니다. 처음 한 번 모델(약 12MB)을 불러옵니다.</div>
+        <button id="btnPreviewStyles" class="w-full py-1.5 rounded-lg text-xs font-semibold bg-gray-100 text-gray-700 hover:bg-gray-200 transition">📷 내 사진으로 미리보기</button>
       </div>
 
       <div id="categoryTabs" class="flex items-center gap-1.5 px-3 py-2.5 border-b border-black/10 overflow-x-auto no-scrollbar shrink-0"></div>
@@ -315,12 +453,35 @@
           </div>
         </div>
 
-        <div id="qualityRow" class="flex items-center justify-between text-xs">
-          <span class="font-semibold text-gray-700">AI 해상도</span>
-          <div id="qualitySeg" class="seg">
-            <button data-q="384">빠름</button>
-            <button data-q="512" class="on">보통</button>
-            <button data-q="768">고화질</button>
+        <div id="aiOptions" class="space-y-2.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-gray-700">붓터치 크기</span>
+            <div id="brushScaleSeg" class="seg">
+              <button data-s="0.5">잘게</button>
+              <button data-s="1" class="on">보통</button>
+              <button data-s="1.7">굵게</button>
+              <button data-s="2.6">아주 굵게</button>
+            </div>
+          </div>
+          <div class="space-y-1">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-gray-700">디테일 살리기</span>
+              <span id="aiDetailVal" class="font-mono text-blue-600">35%</span>
+            </div>
+            <input type="range" id="aiDetail" min="0" max="100" value="35" class="w-full" />
+          </div>
+          <label class="flex items-center justify-between text-xs cursor-pointer">
+            <span><span class="font-semibold text-gray-700">원래 색 유지</span> <span class="text-gray-400">붓질만 바꾸고 색은 사진 그대로</span></span>
+            <input type="checkbox" id="aiColorKeep" class="w-4 h-4 accent-blue-600" />
+          </label>
+          <div id="qualityRow" class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-gray-700">AI 해상도</span>
+            <div id="qualitySeg" class="seg">
+              <button data-q="384">빠름</button>
+              <button data-q="512" class="on">보통</button>
+              <button data-q="768">고화질</button>
+              <button data-q="1024">최고</button>
+            </div>
           </div>
         </div>
 
@@ -384,9 +545,12 @@
     </div>
   </div>
 
-  <div id="toast" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-gray-900/90 text-white text-xs font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
+  <div id="toast" class="fixed top-28 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-gray-900/90 text-white text-xs font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
 
   <script src="app.js"></script>
   <script src="brushes.js"></script>
+  <script src="colors.js"></script>
+  <script src="layers.js"></script>
+  <script src="export.js"></script>
 </body>
 </html>
