@@ -145,7 +145,7 @@ function drawPrediction(e) {
   predictCtx.clearRect(0, 0, predictCanvas.width, predictCanvas.height);
   const b = brushDef();
   // 손떨림 보정이 강하면 예측이 오히려 어색하므로 끔. 지우개·특수 도구도 제외
-  if (!pred.length || state.pen.stabilize > 35 || b.erase || b.action || b.eng === 'smudge') return;
+  if (!pred.length || state.pen.stabilize > 35 || b.erase || b.action || b.eng === 'smudge' || b.eng === 'waterbrush') return;
   const from = ink.ctrl || ink.raw;
   if (!from) return;
   predictCtx.save();

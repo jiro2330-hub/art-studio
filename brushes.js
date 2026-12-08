@@ -4,41 +4,105 @@
    - app.js의 state, drawCtx, drawCanvas, bgCanvas, pushUndoSnapshot 등을 사용합니다 */
 'use strict';
 
-const BRUSH_GROUPS = ['내 브러시', '연필·건식', '펜·잉크', '물감 붓', '특수', '지우기'];
+/* 도구 종류 (도구함 윗줄 버튼) */
+const TOOL_CATS = [
+  { id: 'pencil', name: '연필', icon: '✏️' },
+  { id: 'cpencil', name: '색연필', icon: '🖍️' },
+  { id: 'pastel', name: '파스텔·목탄', icon: '🟫' },
+  { id: 'pen', name: '펜·잉크', icon: '🖋️' },
+  { id: 'marker', name: '마커', icon: '🖊️' },
+  { id: 'water', name: '수채', icon: '💧' },
+  { id: 'oil', name: '유화', icon: '🖌️' },
+  { id: 'acrylic', name: '아크릴·과슈', icon: '🎨' },
+  { id: 'ink', name: '동양화', icon: '🎋' },
+  { id: 'special', name: '특수', icon: '✨' },
+  { id: 'erase', name: '지우개', icon: '🧽' }
+];
 
 /* 각 도구:
-   size: 기본 굵기, alpha: 기본 진하기
-   layer: 'direct' = 바로 그림 / 'glaze' = 한 획 안에서는 겹쳐도 진해지지 않는 물감층(마커·수채)
-   tooth: 종이 결 패턴 이름 (건식 재료) */
+   eng: 그리는 방식(엔진) / o: 엔진 세부값 — 같은 엔진이라도 값만 바꿔 다른 재료처럼
+   size: 기본 굵기, alpha: 기본 진하기, tooth: 종이 결(건식 재료)
+   layer: 'glaze' = 한 획 안에서는 겹쳐도 진해지지 않는 물감층(마커·수채) */
 const BRUSHES = [
-  { id: 'pencil_hb', group: '연필·건식', name: 'HB 연필', icon: '✏️', size: 3, alpha: 0.75, tooth: 'fine', tilt: true },
-  { id: 'pencil_4b', group: '연필·건식', name: '4B 연필', icon: '✏️', size: 6, alpha: 0.9, tooth: 'medium', tilt: true },
-  { id: 'colored_pencil', group: '연필·건식', name: '색연필', icon: '🖍️', size: 5, alpha: 0.8, tooth: 'medium', tilt: true },
-  { id: 'charcoal', group: '연필·건식', name: '목탄', icon: '⬛', size: 14, alpha: 0.75, tooth: 'coarse', tilt: true },
-  { id: 'crayon', group: '연필·건식', name: '크레파스', icon: '🖍️', size: 12, alpha: 0.95, tooth: 'crayon' },
-  { id: 'pastel', group: '연필·건식', name: '소프트 파스텔', icon: '🟫', size: 20, alpha: 0.55, tooth: 'pastel' },
+  // 연필: 단단할수록(H) 연하고 고운 결, 무를수록(B) 진하고 거친 결
+  { id: 'pencil_2h', cat: 'pencil', eng: 'pencil', name: '2H 연필', icon: '✏️', size: 2, alpha: 0.42, tooth: 'fine', tilt: true },
+  { id: 'pencil_hb', cat: 'pencil', eng: 'pencil', name: 'HB 연필', icon: '✏️', size: 3, alpha: 0.75, tooth: 'fine', tilt: true },
+  { id: 'pencil_2b', cat: 'pencil', eng: 'pencil', name: '2B 연필', icon: '✏️', size: 4, alpha: 0.85, tooth: 'medium', tilt: true },
+  { id: 'pencil_4b', cat: 'pencil', eng: 'pencil', name: '4B 연필', icon: '✏️', size: 6, alpha: 0.92, tooth: 'medium', tilt: true },
+  { id: 'pencil_6b', cat: 'pencil', eng: 'pencil', name: '6B 연필', icon: '✏️', size: 7, alpha: 0.97, tooth: 'coarse', tilt: true },
+  { id: 'pencil_8b', cat: 'pencil', eng: 'pencil', name: '8B 연필', icon: '✏️', size: 9, alpha: 1, tooth: 'coarse', tilt: true },
+  { id: 'mech_pencil', cat: 'pencil', eng: 'pencil', name: '샤프', icon: '✏️', size: 1.5, alpha: 0.7, tooth: 'fine', o: { fixed: true } },
 
-  { id: 'fineliner', group: '펜·잉크', name: '피그먼트 라이너', icon: '🖊️', size: 2, alpha: 1 },
-  { id: 'fountain', group: '펜·잉크', name: '만년필 (캘리)', icon: '🖋️', size: 10, alpha: 0.95 },
-  { id: 'brushpen', group: '펜·잉크', name: '붓펜', icon: '🖌️', size: 9, alpha: 0.95 },
-  { id: 'marker', group: '펜·잉크', name: '마커', icon: '🖍️', size: 14, alpha: 0.62, layer: 'glaze', blend: 'multiply' },
-  { id: 'highlighter', group: '펜·잉크', name: '형광펜', icon: '🖍️', size: 18, alpha: 0.38, layer: 'glaze', blend: 'multiply' },
+  // 색연필
+  { id: 'colored_pencil', cat: 'cpencil', eng: 'pencil', name: '유성 색연필', icon: '🖍️', size: 5, alpha: 0.8, tooth: 'medium', tilt: true },
+  { id: 'wc_pencil', cat: 'cpencil', eng: 'pencil', name: '수채 색연필', icon: '🖍️', size: 5, alpha: 0.7, tooth: 'medium', tilt: true, hint: '물붓으로 문지르면 물감처럼 풀림' },
 
-  { id: 'watercolor', group: '물감 붓', name: '수채 붓', icon: '💧', size: 26, alpha: 0.42, layer: 'glaze', blend: 'multiply' },
-  { id: 'oil', group: '물감 붓', name: '유화 붓', icon: '🖌️', size: 18, alpha: 0.95 },
-  { id: 'acrylic', group: '물감 붓', name: '아크릴·과슈', icon: '🎨', size: 16, alpha: 1 },
-  { id: 'knife', group: '물감 붓', name: '페인팅 나이프', icon: '🔪', size: 16, alpha: 1 },
-  { id: 'airbrush', group: '물감 붓', name: '에어브러시', icon: '💨', size: 40, alpha: 0.08 },
-  { id: 'spray', group: '물감 붓', name: '스프레이', icon: '🌫️', size: 30, alpha: 1 },
+  // 파스텔·목탄
+  { id: 'charcoal', cat: 'pastel', eng: 'pencil', name: '목탄', icon: '⬛', size: 14, alpha: 0.75, tooth: 'coarse', tilt: true, o: { dust: 0.35 } },
+  { id: 'conte', cat: 'pastel', eng: 'pencil', name: '콩테', icon: '🟫', size: 10, alpha: 0.9, tooth: 'medium', tilt: true, o: { dust: 0.15 } },
+  { id: 'pastel', cat: 'pastel', eng: 'crayon', name: '소프트 파스텔', icon: '🟫', size: 20, alpha: 0.55, tooth: 'pastel', o: { squash: 0.7 } },
+  { id: 'oil_pastel', cat: 'pastel', eng: 'crayon', name: '오일 파스텔', icon: '🖍️', size: 16, alpha: 1, tooth: 'oil', o: { squash: 0.85, mix: 0.08 } },
+  { id: 'crayon', cat: 'pastel', eng: 'crayon', name: '크레파스', icon: '🖍️', size: 12, alpha: 0.95, tooth: 'crayon', o: { squash: 0.85 } },
+  { id: 'wax_crayon', cat: 'pastel', eng: 'crayon', name: '크레용', icon: '🖍️', size: 9, alpha: 0.8, tooth: 'wax', o: { squash: 0.9 } },
+  { id: 'chalk', cat: 'pastel', eng: 'crayon', name: '분필', icon: '🤍', size: 14, alpha: 0.8, tooth: 'chalk', o: { squash: 0.75 } },
 
-  { id: 'smudge', group: '특수', name: '문지르기 (블렌더)', icon: '👆', size: 18, alpha: 0.6 },
-  { id: 'fill', group: '특수', name: '채우기 (페인트통)', icon: '🪣', size: 0, alpha: 1, action: true },
-  { id: 'eyedropper', group: '특수', name: '스포이트', icon: '💉', size: 0, alpha: 1, action: true },
+  // 펜·잉크: minW(가장 가는 비율)·pGain(필압 영향)·speedK(빠르면 가늘어짐)
+  { id: 'fineliner', cat: 'pen', eng: 'line', name: '피그먼트 라이너', icon: '🖊️', size: 2, alpha: 1, o: { minW: 1, pGain: 0 } },
+  { id: 'ballpoint', cat: 'pen', eng: 'line', name: '볼펜', icon: '🖊️', size: 1.6, alpha: 0.82, o: { minW: 0.6, pGain: 0.4 } },
+  { id: 'fountain', cat: 'pen', eng: 'nib', name: '만년필 (캘리)', icon: '🖋️', size: 10, alpha: 0.95 },
+  { id: 'gpen', cat: 'pen', eng: 'line', name: 'G펜 (만화)', icon: '✒️', size: 6, alpha: 1, o: { minW: 0.06, pGain: 1.5, speedK: 0.8 } },
+  { id: 'spoonpen', cat: 'pen', eng: 'line', name: '스푼펜', icon: '✒️', size: 7, alpha: 1, o: { minW: 0.2, pGain: 1.1, speedK: 0.5 } },
+  { id: 'brushpen', cat: 'pen', eng: 'line', name: '붓펜', icon: '🖌️', size: 9, alpha: 0.95, o: { minW: 0.15, pGain: 1.1, speedK: 1 } },
+  { id: 'signpen', cat: 'pen', eng: 'line', name: '사인펜', icon: '🖊️', size: 4, alpha: 0.9, o: { minW: 0.85, pGain: 0.25 } },
 
-  { id: 'eraser', group: '지우기', name: '지우개', icon: '🧽', size: 14, alpha: 1, erase: true },
-  { id: 'soft_eraser', group: '지우기', name: '떡지우개 (연하게)', icon: '☁️', size: 26, alpha: 0.25, erase: true }
+  // 마커
+  { id: 'marker', cat: 'marker', eng: 'marker', name: '알코올 마커', icon: '🖊️', size: 14, alpha: 0.62, layer: 'glaze', blend: 'multiply', o: { w: 0.9, h: 0.55 } },
+  { id: 'water_marker', cat: 'marker', eng: 'marker', name: '수성 마커', icon: '🖊️', size: 9, alpha: 0.55, layer: 'glaze', blend: 'multiply', o: { round: true } },
+  { id: 'highlighter', cat: 'marker', eng: 'marker', name: '형광펜', icon: '🖍️', size: 18, alpha: 0.38, layer: 'glaze', blend: 'multiply', o: { w: 1, h: 0.35 } },
+
+  // 수채: shape(둥근/평), edge(가장자리 물감 고임), bleed(번짐), drop(물감 닳는 속도)
+  { id: 'watercolor', cat: 'water', eng: 'watercolor', name: '둥근 붓', icon: '💧', size: 26, alpha: 0.42, layer: 'glaze', blend: 'multiply' },
+  { id: 'wc_flat', cat: 'water', eng: 'watercolor', name: '평붓', icon: '💧', size: 28, alpha: 0.42, layer: 'glaze', blend: 'multiply', o: { flat: true } },
+  { id: 'wc_detail', cat: 'water', eng: 'watercolor', name: '세필', icon: '💧', size: 6, alpha: 0.6, layer: 'glaze', blend: 'multiply', o: { edge: 0.3, drop: 0.001 } },
+  { id: 'wc_wash', cat: 'water', eng: 'watercolor', name: '넓은 붓 (워시)', icon: '🌊', size: 70, alpha: 0.28, layer: 'glaze', blend: 'multiply', o: { edge: 0.2, drop: 0.0008 } },
+  { id: 'wc_dry', cat: 'water', eng: 'drybrush', name: '마른 붓', icon: '🌾', size: 20, alpha: 0.55, o: { skip: 0.45, tooth: 'coarse' } },
+  { id: 'wc_wet', cat: 'water', eng: 'watercolor', name: '번지기 (젖은 종이)', icon: '💦', size: 40, alpha: 0.3, layer: 'glaze', blend: 'multiply', o: { bleed: 0.6, edge: 0.15 } },
+  { id: 'waterbrush', cat: 'water', eng: 'waterbrush', name: '물붓 (풀기)', icon: '🫧', size: 22, alpha: 0.45, hint: '칠한 색을 물로 풀어 번지게' },
+  { id: 'sponge', cat: 'water', eng: 'sponge', name: '스펀지', icon: '🧽', size: 34, alpha: 0.6 },
+
+  // 유화: spread(붓 폭), sparse(붓털 빈틈), mix(밑색 섞임), impasto(두꺼운 물감 반사광)
+  { id: 'oil', cat: 'oil', eng: 'bristle', name: '둥근 강모붓', icon: '🖌️', size: 18, alpha: 0.95, o: { mix: 0.12, body: 0.35, drop: 0.004, minLoad: 0.3 } },
+  { id: 'oil_flat', cat: 'oil', eng: 'bristle', name: '평붓', icon: '🖌️', size: 20, alpha: 0.95, o: { mix: 0.12, body: 0.4, spread: 1.35, drop: 0.004, minLoad: 0.3 } },
+  { id: 'oil_filbert', cat: 'oil', eng: 'bristle', name: '필버트', icon: '🖌️', size: 18, alpha: 0.95, o: { mix: 0.1, body: 0.4, spread: 1.15, round: true, drop: 0.003, minLoad: 0.35 } },
+  { id: 'oil_fan', cat: 'oil', eng: 'bristle', name: '부채붓', icon: '🪭', size: 26, alpha: 0.6, o: { mix: 0.18, body: 0.05, spread: 1.9, sparse: 0.55, drop: 0.002, minLoad: 0.4 } },
+  { id: 'knife', cat: 'oil', eng: 'knife', name: '페인팅 나이프', icon: '🔪', size: 16, alpha: 1 },
+  { id: 'impasto', cat: 'oil', eng: 'bristle', name: '임파스토 (두껍게)', icon: '🖌️', size: 18, alpha: 1, o: { mix: 0.08, body: 0.6, impasto: true, drop: 0.002, minLoad: 0.5 } },
+
+  // 아크릴·과슈
+  { id: 'acrylic', cat: 'acrylic', eng: 'bristle', name: '둥근 붓', icon: '🎨', size: 16, alpha: 1, o: { mix: 0.03, body: 0.55, shade: 0.4, drop: 0.002, minLoad: 0.6 } },
+  { id: 'acrylic_flat', cat: 'acrylic', eng: 'bristle', name: '평붓', icon: '🎨', size: 20, alpha: 1, o: { mix: 0.03, body: 0.6, shade: 0.4, spread: 1.35, drop: 0.002, minLoad: 0.6 } },
+  { id: 'gouache', cat: 'acrylic', eng: 'bristle', name: '과슈 (불투명 수채)', icon: '🎨', size: 18, alpha: 1, o: { mix: 0.05, body: 0.95, shade: 0.12, drop: 0.001, minLoad: 0.7 } },
+
+  // 동양화 (먹·붓)
+  { id: 'ink_fine', cat: 'ink', eng: 'line', name: '세필', icon: '🖌️', size: 5, alpha: 0.95, o: { minW: 0.1, pGain: 1.25, speedK: 1 } },
+  { id: 'ink_bleed', cat: 'ink', eng: 'watercolor', name: '먹붓 (번짐)', icon: '🖌️', size: 24, alpha: 0.55, layer: 'glaze', blend: 'multiply', o: { bleed: 0.45, edge: 0.25 } },
+  { id: 'ink_dry', cat: 'ink', eng: 'drybrush', name: '갈필 (마른 먹)', icon: '🌾', size: 18, alpha: 0.9, o: { skip: 0.6, tooth: 'coarse' } },
+  { id: 'ink_wash', cat: 'ink', eng: 'watercolor', name: '발묵 (먹 퍼짐)', icon: '🌫️', size: 80, alpha: 0.22, layer: 'glaze', blend: 'multiply', o: { bleed: 0.7, edge: 0.1, drop: 0.0006 } },
+
+  // 특수
+  { id: 'airbrush', cat: 'special', eng: 'airbrush', name: '에어브러시', icon: '💨', size: 40, alpha: 0.08 },
+  { id: 'spray', cat: 'special', eng: 'spray', name: '스프레이', icon: '🌫️', size: 30, alpha: 1 },
+  { id: 'smudge', cat: 'special', eng: 'smudge', name: '찰필 (문지르기)', icon: '👆', size: 18, alpha: 0.6 },
+  { id: 'finger', cat: 'special', eng: 'smudge', name: '손가락', icon: '☝️', size: 30, alpha: 0.85 },
+  { id: 'fill', cat: 'special', eng: 'fill', name: '채우기 (페인트통)', icon: '🪣', size: 0, alpha: 1, action: true },
+  { id: 'eyedropper', cat: 'special', eng: 'eyedropper', name: '스포이트', icon: '💉', size: 0, alpha: 1, action: true },
+
+  // 지우개
+  { id: 'eraser', cat: 'erase', eng: 'eraser', name: '지우개', icon: '🧽', size: 14, alpha: 1, erase: true },
+  { id: 'soft_eraser', cat: 'erase', eng: 'eraser', name: '떡지우개 (연하게)', icon: '☁️', size: 26, alpha: 0.25, erase: true, o: { soft: true } },
+  { id: 'electric_eraser', cat: 'erase', eng: 'eraser', name: '전기지우개 (정밀)', icon: '🔘', size: 5, alpha: 1, erase: true, o: { fixed: true } }
 ];
-BRUSHES.forEach(b => { b.eng = b.id; });
+BRUSHES.forEach(b => { b.o = b.o || {}; b.group = TOOL_CATS.find(c => c.id === b.cat).name; });
 const BRUSH_MAP = Object.fromEntries(BRUSHES.map(b => [b.id, b]));
 
 /* 내 브러시: 기본 도구를 바탕으로 굵기·투명도·(선택) 색을 저장한 사용자 프리셋 */
@@ -50,7 +114,7 @@ function loadCustomBrushes() {
 function registerCustomBrush(cb) {
   const base = BRUSH_MAP[cb.base];
   if (!base) return;
-  BRUSH_MAP[cb.id] = Object.assign({}, base, { id: cb.id, name: cb.name, group: '내 브러시', icon: '⭐', size: cb.size, custom: cb });
+  BRUSH_MAP[cb.id] = Object.assign({}, base, { id: cb.id, name: cb.name, icon: '⭐', size: cb.size, custom: cb });
   if (state.toolSizes[cb.id] === undefined) state.toolSizes[cb.id] = cb.size;
   if (state.toolOpacity[cb.id] === undefined) state.toolOpacity[cb.id] = cb.opacity;
 }
@@ -58,7 +122,7 @@ function saveCustomBrushes() { try { localStorage.setItem('aas-brushes', JSON.st
 function createCustomBrush(name, keepColor) {
   const b = brushDef();
   if (b.action) { showToast('채우기·스포이트는 내 브러시로 저장할 수 없습니다.'); return; }
-  const cb = { id: `u_${Date.now()}`, base: b.eng, name: name || `${b.name.replace(/ \(.+\)$/, '')} (내 설정)`, size: baseSize(), opacity: state.brushOpacity, color: keepColor ? state.color : null };
+  const cb = { id: `u_${Date.now()}`, base: b.custom ? b.custom.base : b.id, name: name || `${b.name.replace(/ \(.+\)$/, '')} (내 설정)`, size: baseSize(), opacity: state.brushOpacity, color: keepColor ? state.color : null };
   customBrushes.push(cb); saveCustomBrushes(); registerCustomBrush(cb);
   selectBrushTool(cb.id);
   showToast(`'${cb.name}' 브러시를 만들었습니다.`);
@@ -66,8 +130,7 @@ function createCustomBrush(name, keepColor) {
 function deleteCustomBrush(id) {
   customBrushes = customBrushes.filter(c => c.id !== id); saveCustomBrushes();
   delete BRUSH_MAP[id];
-  state.recentTools = state.recentTools.filter(t => t !== id);
-  if (state.tool === id) selectBrushTool('pencil_hb'); else { renderQuickTools(); renderToolbox(); }
+  if (state.tool === id) selectBrushTool('pencil_hb'); else { renderCategoryBar(); renderToolbox(); }
 }
 
 /* =========================================================================
@@ -79,7 +142,10 @@ const TOOTH_SPEC = {
   medium: { thr: 0.46, soft: 0.14 },
   coarse: { thr: 0.52, soft: 0.10 },
   crayon: { thr: 0.50, soft: 0.06 },
-  pastel: { thr: 0.44, soft: 0.22 }
+  pastel: { thr: 0.44, soft: 0.22 },
+  oil:    { thr: 0.34, soft: 0.08 },  // 오일 파스텔: 결을 거의 덮음
+  wax:    { thr: 0.56, soft: 0.05 },  // 크레용: 미끄러져 결이 많이 남음
+  chalk:  { thr: 0.58, soft: 0.12 }   // 분필: 거칠고 듬성듬성
 };
 let paperNoise = null;
 function getPaperNoise() {
@@ -221,25 +287,25 @@ function clearGlaze() {
 }
 
 /* p1 → p2 구간을 일정 간격의 도장(stamp)으로 채운다 */
+const TAPER = { line: 1.2, nib: 1, pencil: 0.6, bristle: 0.8, watercolor: 0.6 };
+const SPACING = { airbrush: 0.12, spray: 0.35, watercolor: 0.12, bristle: 0.18, knife: 0.15, smudge: 0.15, waterbrush: 0.12, marker: 0.15, eraser: 0.2, drybrush: 0.14, sponge: 0.55, crayon: 0.22, pencil: 0.25 };
 function stampAlong(p1, p2, info, first) {
   const b = stroke.brush;
   const ctx = targetCtx(b);
-  const pr = normPressure(info);
+  const pr = b.o.fixed ? 0.5 : normPressure(info);
   const dx = p2.x - p1.x, dy = p2.y - p1.y;
   const dist = Math.hypot(dx, dy);
   if (dist > 0.01) stroke.angle = Math.atan2(dy, dx);
   stroke.travel += dist;
   // 획 시작을 가늘게 (실제 펜·붓이 종이에 닿는 순간처럼)
-  const TAPER = { fineliner: 1, fountain: 1, brushpen: 1.6, pencil_hb: 0.6, pencil_4b: 0.6, colored_pencil: 0.6, oil: 0.8, acrylic: 0.8, watercolor: 0.6 };
   let size = brushSize();
-  if (state.pen.taper && TAPER[b.eng]) size *= Math.min(1, 0.25 + stroke.travel / (size * 2.2 * TAPER[b.eng]));
+  if (state.pen.taper && TAPER[b.eng] && !b.o.fixed) size *= Math.min(1, 0.25 + stroke.travel / (size * 2.2 * TAPER[b.eng]));
 
   // 선형 도구(경로로 그리는 것)는 따로 처리
-  if (b.eng === 'fineliner' || b.eng === 'brushpen') { drawLinear(ctx, b, p1, p2, pr, dist, size, first, info); return; }
-  if (b.eng === 'fountain') { drawNib(ctx, p1, p2, pr, size); return; }
+  if (b.eng === 'line') { drawLinear(ctx, b, p1, p2, pr, dist, size, first, info); return; }
+  if (b.eng === 'nib') { drawNib(ctx, b, p1, p2, pr, size); return; }
 
-  const spacingMul = { airbrush: 0.12, spray: 0.35, watercolor: 0.12, oil: 0.18, acrylic: 0.2, knife: 0.15, smudge: 0.15, marker: 0.15, highlighter: 0.15, eraser: 0.2, soft_eraser: 0.15 }[b.eng] ?? 0.25;
-  const spacing = Math.max(0.6, size * spacingMul);
+  const spacing = Math.max(0.6, size * (SPACING[b.eng] ?? 0.25));
   if (first) { stamp(ctx, b, p1, pr, info, size, p1); return; }
   let t = stroke.carry;
   while (t <= dist) {
@@ -254,16 +320,17 @@ function stampAlong(p1, p2, info, first) {
 function stamp(ctx, b, p, pr, info, size, prev) {
   const op = state.brushOpacity;
   const color = state.color;
+  const o = b.o;
   stroke.t++;
   switch (b.eng) {
-    case 'pencil_hb': case 'pencil_4b': case 'colored_pencil': case 'charcoal': {
+    case 'pencil': {
       const tilt = b.tilt && state.pen.tilt ? tiltAmount(info) : 0;
       // 빠르게 그으면 흑연이 덜 묻어 연해짐
       const speedFade = 1 - Math.min(0.35, (info && info.speed || 0) / 8);
       // 눕히면 넓고 연하게 (연필 옆면 음영)
-      const r = Math.max(0.6, size * (0.35 + pr * 0.65) * (1 + tilt * 3) / 2);
+      const r = o.fixed ? Math.max(0.6, size / 2) : Math.max(0.6, size * (0.35 + pr * 0.65) * (1 + tilt * 3) / 2);
       ctx.save();
-      ctx.globalAlpha = Math.min(1, b.alpha * op * (0.35 + pr * 0.8) * (1 - tilt * 0.45) * speedFade);
+      ctx.globalAlpha = Math.min(1, b.alpha * op * (o.fixed ? 1 : (0.35 + pr * 0.8)) * (1 - tilt * 0.45) * speedFade);
       ctx.fillStyle = getToothPattern(ctx, color, b.tooth);
       ctx.beginPath();
       // 펜슬이 기운 방향(방위각)으로 납작한 타원 — 실제 연필 옆면이 닿는 모양
@@ -271,64 +338,119 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       if (tilt > 0.15) ctx.ellipse(p.x, p.y, r, r * (1 - tilt * 0.6), az, 0, Math.PI * 2);
       else ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
       ctx.fill();
-      if (b.eng === 'charcoal' && Math.random() < 0.35) { // 목탄 가루
+      if (o.dust && Math.random() < o.dust) { // 목탄·콩테 가루
         ctx.globalAlpha = 0.5 * op; ctx.fillStyle = cssColor(color);
         for (let i = 0; i < 3; i++) ctx.fillRect(p.x + (Math.random() - 0.5) * r * 3, p.y + (Math.random() - 0.5) * r * 3, 1.2, 1.2);
       }
       ctx.restore();
       break;
     }
-    case 'crayon': case 'pastel': {
+    case 'crayon': {
       const r = size * (0.45 + pr * 0.4) / 2;
+      let fill = color;
+      if (o.mix) {
+        // 오일 파스텔: 밑색과 살짝 섞여 문질러짐
+        const under = sampleDrawn(p.x, p.y);
+        if (under) { const t = hexToRgb(color); fill = rgbToHex(t.map((v, k) => Math.round(v + (under[k] - v) * o.mix))); }
+      }
       ctx.save();
       ctx.globalAlpha = Math.min(1, b.alpha * op * (0.5 + pr * 0.6));
-      ctx.fillStyle = getToothPattern(ctx, color, b.tooth);
+      ctx.fillStyle = getToothPattern(ctx, fill, b.tooth);
       ctx.beginPath();
       // 울퉁불퉁한 가장자리
-      const n = 9;
+      const n = 9, sq = o.squash || 0.85;
       for (let i = 0; i <= n; i++) {
         const a = (i / n) * Math.PI * 2;
         const rr = r * (0.75 + Math.random() * 0.35);
-        const x = p.x + Math.cos(a) * rr, y = p.y + Math.sin(a) * rr * (b.eng === 'pastel' ? 0.7 : 0.85);
+        const x = p.x + Math.cos(a) * rr, y = p.y + Math.sin(a) * rr * sq;
         i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
       }
       ctx.fill();
       ctx.restore();
       break;
     }
-    case 'marker': case 'highlighter': {
-      // 끌(사각) 펜촉: 한 획 안에서는 겹쳐도 진해지지 않음(glaze 층)
-      const w = size * (b.eng === 'highlighter' ? 1 : 0.9), h = size * (b.eng === 'highlighter' ? 0.35 : 0.55);
+    case 'marker': {
+      // 끌(사각) 펜촉 또는 둥근 펜촉: 한 획 안에서는 겹쳐도 진해지지 않음(glaze 층)
       ctx.save();
-      ctx.translate(p.x, p.y); ctx.rotate(-Math.PI / 5);
       ctx.fillStyle = cssColor(color);
-      ctx.fillRect(-h / 2, -w / 2, h, w);
+      if (o.round) {
+        ctx.beginPath(); ctx.arc(p.x, p.y, size * 0.5, 0, Math.PI * 2); ctx.fill();
+      } else {
+        const w = size * (o.w || 0.9), h = size * (o.h || 0.55);
+        ctx.translate(p.x, p.y); ctx.rotate(-Math.PI / 5);
+        ctx.fillRect(-h / 2, -w / 2, h, w);
+      }
       ctx.restore();
       break;
     }
     case 'watercolor': {
       // 부드러운 물감 웅덩이 + 획이 길어지면 물감이 옅어짐
-      stroke.load = Math.max(0.35, stroke.load - 0.0025);
-      const r = size * (0.35 + pr * 0.5) * (0.9 + Math.random() * 0.2) / 2 * 1.4;
+      stroke.load = Math.max(0.35, stroke.load - (o.drop ?? 0.0025));
+      const bleed = o.bleed || 0;
+      // 번지기: 젖은 종이처럼 크기가 들쭉날쭉하고 가장자리가 흐림
+      const jitter = 1 + (Math.random() - 0.5) * (0.2 + bleed * 0.9);
+      const r = size * (0.35 + pr * 0.5) * jitter / 2 * 1.4;
       const [cr, cg, cb] = stroke.paint;
-      const g = ctx.createRadialGradient(p.x, p.y, r * 0.2, p.x, p.y, r);
-      g.addColorStop(0, cssRGBA(cr, cg, cb, 0.55 * stroke.load));
-      g.addColorStop(0.75, cssRGBA(cr, cg, cb, 0.45 * stroke.load));
-      g.addColorStop(0.95, cssRGBA(cr, cg, cb, 0.6 * stroke.load)); // 가장자리에 물감이 모이는 효과
-      g.addColorStop(1, cssRGBA(cr, cg, cb, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+      const edge = o.edge ?? 0.6;
+      const L = stroke.load;
+      const fillGrad = (cx, cy, rad) => {
+        const g = ctx.createRadialGradient(cx, cy, rad * (0.2 - bleed * 0.2), cx, cy, rad);
+        g.addColorStop(0, cssRGBA(cr, cg, cb, 0.55 * L));
+        g.addColorStop(0.75, cssRGBA(cr, cg, cb, (0.45 - bleed * 0.2) * L));
+        g.addColorStop(0.95, cssRGBA(cr, cg, cb, (0.45 + edge * 0.25 - bleed * 0.3) * L)); // 가장자리에 물감이 모이는 효과
+        g.addColorStop(1, cssRGBA(cr, cg, cb, 0));
+        return g;
+      };
+      if (o.flat) {
+        // 평붓: 진행 방향에 수직으로 납작한 붓 자국
+        ctx.save();
+        ctx.translate(p.x, p.y); ctx.rotate(stroke.angle + Math.PI / 2);
+        ctx.scale(1, 0.38);
+        ctx.fillStyle = fillGrad(0, 0, r * 1.15);
+        ctx.beginPath(); ctx.arc(0, 0, r * 1.15, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = fillGrad(p.x, p.y, r);
+        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        if (bleed && Math.random() < bleed * 0.5) {
+          // 물에 퍼져 나가는 작은 번짐
+          const a = Math.random() * Math.PI * 2, d = r * (0.6 + Math.random() * 0.6);
+          ctx.fillStyle = fillGrad(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, r * 0.55);
+          ctx.beginPath(); ctx.arc(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, r * 0.55, 0, Math.PI * 2); ctx.fill();
+        }
+      }
       break;
     }
-    case 'oil': case 'acrylic': case 'knife': {
-      // 캔버스의 기존 색을 붓에 묻혀 섞는다 (유화가 가장 많이 섞임)
-      const mixRate = b.eng === 'oil' ? 0.12 : (b.eng === 'knife' ? 0.08 : 0.03);
+    case 'drybrush': {
+      // 마른 붓·갈필: 물감이 적어 붓털 자국이 갈라지고 종이 결 사이가 비어 보임
+      stroke.load = Math.max(0.15, stroke.load - 0.006);
+      const half = size * (0.35 + pr * 0.4);
+      const n = Math.max(5, Math.round(size / 1.4));
+      if (!stroke.bristles || stroke.bristles.length !== n) stroke.bristles = Array.from({ length: n }, (_, k) => ({ off: -1 + 2 * (k + 0.5) / n, dry: Math.random() }));
+      const nx = Math.cos(stroke.angle + Math.PI / 2), ny = Math.sin(stroke.angle + Math.PI / 2);
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, b.alpha * op * (0.5 + pr * 0.6));
+      ctx.fillStyle = getToothPattern(ctx, color, o.tooth || 'coarse');
+      ctx.beginPath();
+      for (const br of stroke.bristles) {
+        if (br.dry < (o.skip || 0.45) * (1.3 - stroke.load) || Math.random() < 0.25) continue;
+        const x = p.x + nx * br.off * half, y = p.y + ny * br.off * half;
+        const rr = Math.max(0.6, half / n * 1.3);
+        ctx.moveTo(x + rr, y); ctx.arc(x, y, rr, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.restore();
+      break;
+    }
+    case 'bristle': case 'knife': {
+      // 캔버스의 기존 색을 붓에 묻혀 섞는다
+      const mixRate = b.eng === 'knife' ? 0.08 : (o.mix ?? 0.1);
       const under = sampleDrawn(p.x, p.y);
       const target = hexToRgb(color);
       if (under) stroke.paint = stroke.paint.map((v, i) => v + (under[i] - v) * mixRate);
       // 물감이 섞인 뒤에도 원래 색으로 조금씩 되돌아오게 (붓에 남은 물감)
       stroke.paint = stroke.paint.map((v, i) => v + (target[i] - v) * 0.04);
-      stroke.load = Math.max(b.eng === 'acrylic' ? 0.6 : 0.3, stroke.load - (b.eng === 'oil' ? 0.004 : 0.002));
+      stroke.load = Math.max(o.minLoad ?? 0.3, stroke.load - (o.drop ?? 0.003));
       const [pr0, pg0, pb0] = stroke.paint.map(v => Math.round(v));
       ctx.save();
       ctx.translate(p.x, p.y);
@@ -344,23 +466,31 @@ function stamp(ctx, b, p, pr, info, size, prev) {
         ctx.fillStyle = 'rgba(0,0,0,1)'; ctx.fillRect(th * 0.2, -w, th * 0.3, w * 2);
       } else {
         // 붓털 여러 가닥이 각자 색과 굵기가 조금씩 다르게
-        const half = size * (0.35 + pr * 0.45);
-        const bristles = Math.max(5, Math.round(size / 1.6));
+        const half = size * (0.35 + pr * 0.45) * (o.spread || 1);
+        const bristles = Math.max(5, Math.round(size * (o.spread || 1) / 1.6));
         if (!stroke.bristles || stroke.bristles.length !== bristles) {
-          // 붓털을 고르게 배치하되 조금씩 흔들리게
-          stroke.bristles = Array.from({ length: bristles }, (_, i) => ({ off: -1 + 2 * (i + 0.5) / bristles + (Math.random() - 0.5) * 0.12, shade: (Math.random() - 0.5) * 34, w: 0.8 + Math.random() * 0.7, dry: Math.random() }));
+          stroke.bristles = Array.from({ length: bristles }, (_, i) => ({ off: -1 + 2 * (i + 0.5) / bristles + (Math.random() - 0.5) * 0.12, shade: (Math.random() - 0.5) * 34, w: 0.8 + Math.random() * 0.7, dry: Math.random(), gap: Math.random() }));
         }
+        // 필버트: 끝이 둥근 붓 → 가장자리 털이 짧음
+        const reach = (off) => o.round ? Math.sqrt(Math.max(0, 1 - off * off)) : 1;
         // 붓 몸통: 물감이 고르게 깔리는 바탕
-        ctx.globalAlpha = b.alpha * op * (b.eng === 'acrylic' ? 0.55 : 0.35) * stroke.load;
+        ctx.globalAlpha = b.alpha * op * (o.body ?? 0.35) * stroke.load;
         ctx.fillStyle = cssRGBA(pr0, pg0, pb0, 1);
         ctx.fillRect(-1.5, -half * 0.92, 3, half * 1.84);
         for (const br of stroke.bristles) {
           if (br.dry > stroke.load + 0.25) continue; // 물감이 떨어지면 가닥이 갈라짐
-          const s = br.shade * (b.eng === 'acrylic' ? 0.4 : 1);
-          ctx.globalAlpha = b.alpha * op * (b.eng === 'acrylic' ? 0.9 : 0.75);
+          if (o.sparse && br.gap < o.sparse) continue; // 부채붓: 듬성듬성한 털
+          const s = br.shade * (o.shade ?? 1);
+          ctx.globalAlpha = b.alpha * op * 0.8 * reach(br.off);
           ctx.fillStyle = cssRGBA(clamp(pr0 + s) | 0, clamp(pg0 + s) | 0, clamp(pb0 + s) | 0, 1);
           const bw = Math.max(1, (half * 2 / bristles) * 1.1 * br.w);
           ctx.fillRect(-1.5, br.off * half - bw / 2, 3, bw);
+        }
+        if (o.impasto && stroke.t % 2 === 0) {
+          // 두꺼운 물감 위 반사광과 그림자
+          ctx.globalAlpha = 0.22 * op;
+          ctx.fillStyle = 'rgba(255,255,255,1)'; ctx.fillRect(-1, -half * 0.9, 1.5, half * 0.5);
+          ctx.fillStyle = 'rgba(0,0,0,1)'; ctx.fillRect(-1, half * 0.45, 1.5, half * 0.45);
         }
       }
       ctx.restore();
@@ -391,26 +521,54 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       ctx.restore();
       break;
     }
-    case 'smudge': {
+    case 'sponge': {
+      // 스펀지: 구멍 난 덩어리 자국이 무작위로 찍힘
+      const r = size * (0.45 + pr * 0.35);
+      ctx.save();
+      ctx.fillStyle = cssColor(color);
+      for (let i = 0; i < 14; i++) {
+        const a = Math.random() * Math.PI * 2, d = r * Math.sqrt(Math.random());
+        ctx.globalAlpha = b.alpha * op * (0.3 + Math.random() * 0.5);
+        ctx.beginPath(); ctx.arc(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, r * (0.05 + Math.random() * 0.12), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+      break;
+    }
+    case 'smudge': case 'waterbrush': {
       // 이전 위치의 그림을 끌어와 현재 위치에 옅게 얹는다
       const r = Math.max(2, size * (0.4 + pr * 0.5));
       ctx.save();
       ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.clip();
       ctx.globalAlpha = b.alpha * (0.5 + pr * 0.5);
-      if (stroke.smudgeBuf) ctx.drawImage(stroke.smudgeBuf, p.x - r, p.y - r);
+      if (stroke.smudgeBuf) {
+        if (b.eng === 'waterbrush') {
+          // 물붓: 끌어온 물감을 살짝 넓게 퍼뜨려(번짐) 얹음
+          const s = 1.12;
+          ctx.drawImage(stroke.smudgeBuf, p.x - r * s, p.y - r * s, r * 2 * s, r * 2 * s);
+        } else ctx.drawImage(stroke.smudgeBuf, p.x - r, p.y - r);
+      }
       // 다음 도장을 위해 현재 위치 그림을 집어 든다
       const buf = stroke.smudgeBuf && stroke.smudgeBuf.width === Math.ceil(r * 2) ? stroke.smudgeBuf : document.createElement('canvas');
       buf.width = buf.height = Math.ceil(r * 2);
       buf.getContext('2d').drawImage(T.drawCanvas, p.x - r, p.y - r, r * 2, r * 2, 0, 0, r * 2, r * 2);
       stroke.smudgeBuf = buf;
       ctx.restore();
+      if (b.eng === 'waterbrush') {
+        // 물에 풀려 색이 옅어짐
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+        g.addColorStop(0, 'rgba(0,0,0,0.035)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
       break;
     }
-    case 'eraser': case 'soft_eraser': {
-      const r = size * (b.eng === 'eraser' ? 1 : (0.5 + pr * 0.5)) / 2 * 1.6;
+    case 'eraser': {
+      const r = size * (o.soft ? (0.5 + pr * 0.5) : 1) / 2 * 1.6;
       ctx.save();
       ctx.globalCompositeOperation = 'destination-out';
-      if (b.eng === 'eraser') {
+      if (!o.soft) {
         ctx.fillStyle = 'rgba(0,0,0,1)';
       } else {
         const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
@@ -432,21 +590,16 @@ function sampleDrawn(x, y) {
   return [d[0], d[1], d[2]];
 }
 
-// 피그먼트 라이너(일정 굵기) / 붓펜(필압·속도에 따라 굵기가 변함)
-function drawLinear(ctx, b, p1, p2, pr, dist, size, first, pr0info) {
-  let w;
-  if (b.eng === 'brushpen') {
-    const speedThin = Math.min(0.6, ((pr0info && pr0info.speed) || 0) / 4); // 빠르게 그으면 가늘어짐
-    const targetW = size * (0.15 + pr * 1.1) * (1 - speedThin);
-    stroke.width = first ? targetW * 0.6 : stroke.width + (targetW - stroke.width) * 0.35;
-    w = Math.max(0.8, stroke.width);
-  } else {
-    w = Math.max(1, size);
-  }
+// 펜류: minW(가장 가는 비율) + 필압 영향(pGain) + 속도에 따라 가늘어짐(speedK)
+function drawLinear(ctx, b, p1, p2, pr, dist, size, first, info) {
+  const o = b.o;
+  const speedThin = Math.min(0.6, (((info && info.speed) || 0) / 4) * (o.speedK || 0));
+  const targetW = size * ((o.minW ?? 1) + pr * (o.pGain || 0)) * (1 - speedThin);
+  stroke.width = first ? targetW * (o.pGain ? 0.6 : 1) : stroke.width + (targetW - stroke.width) * 0.35;
+  const w = Math.max(0.8, stroke.width);
   ctx.save();
   ctx.globalAlpha = b.alpha * state.brushOpacity;
   ctx.strokeStyle = cssColor(state.color);
-  ctx.fillStyle = cssColor(state.color);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.lineWidth = w;
   ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x + (first ? 0.01 : 0), p2.y); ctx.stroke();
@@ -454,12 +607,12 @@ function drawLinear(ctx, b, p1, p2, pr, dist, size, first, pr0info) {
 }
 
 // 만년필 캘리그래피: 45° 납작한 펜촉이 지나간 면적을 채움 → 방향에 따라 굵기가 자연스럽게 변함
-function drawNib(ctx, p1, p2, pr, size) {
+function drawNib(ctx, b, p1, p2, pr, size) {
   const half = size * (0.3 + pr * 0.7) / 2;
   const a = -Math.PI / 4;
   const nx = Math.cos(a) * half, ny = Math.sin(a) * half;
   ctx.save();
-  ctx.globalAlpha = BRUSH_MAP.fountain.alpha * state.brushOpacity;
+  ctx.globalAlpha = b.alpha * state.brushOpacity;
   ctx.fillStyle = cssColor(state.color);
   ctx.strokeStyle = cssColor(state.color);
   ctx.lineWidth = 0.8;
@@ -543,16 +696,16 @@ function floodFillAt(pt) {
 }
 
 /* =========================================================================
-   도구 선택 UI: 빠른 도구 4칸 + 도구함
+   도구 선택 UI: 도구함 윗줄 종류 버튼 + 종류별 도구 창
    ========================================================================= */
+function catOf(id) { const b = BRUSH_MAP[id]; return b ? b.cat : 'pencil'; }
+
 function selectBrushTool(id) {
   if (!BRUSH_MAP[id]) id = 'pencil_hb';
   const b = BRUSH_MAP[id];
   state.tool = id;
   if (!b.action && !b.erase) state.lastDrawTool = id;
-  if (!b.action) {
-    state.recentTools = [id, ...state.recentTools.filter(t => t !== id)].slice(0, 4);
-  }
+  state.catLast[b.cat] = id;   // 종류 버튼에 '마지막으로 쓴 도구'로 표시
   // 도구마다 투명도 기억
   state.brushOpacity = state.toolOpacity[id] ?? 1;
   $('brushOpacity').value = Math.round(state.brushOpacity * 100);
@@ -562,86 +715,109 @@ function selectBrushTool(id) {
   const slider = $('brushSize');
   slider.disabled = !!b.action;
   slider.value = size || 1;
-  $('brushSizeVal').textContent = b.action ? '-' : size;
-  renderQuickTools();
+  $('brushSizeVal').textContent = b.action ? '-' : Math.round(size * 10) / 10;
+  renderCategoryBar();
   renderToolbox();
   if (id === 'fill') showToast('색칠할 곳을 누르세요. 밑그림의 선을 경계로 채웁니다.');
   if (id === 'eyedropper') showToast('색을 가져올 곳을 누르세요.');
 }
 
-function renderQuickTools() {
-  const wrap = $('quickTools');
+/* 도구함 윗줄: 도구 종류 버튼 (항상 같은 자리) */
+function renderCategoryBar() {
+  const wrap = $('catBar');
+  if (!wrap) return;
   wrap.innerHTML = '';
-  const ids = state.recentTools.filter(id => BRUSH_MAP[id] && !BRUSH_MAP[id].action);
-  if (!ids.includes(state.tool)) ids.unshift(state.tool);
-  ids.slice(0, 5).forEach(id => {
-    const b = BRUSH_MAP[id];
-    const on = id === state.tool;
+  const curCat = catOf(state.tool);
+  const openCat = $('toolboxPanel').classList.contains('hidden') ? null : state.openCat;
+  TOOL_CATS.forEach(c => {
+    const last = BRUSH_MAP[state.catLast[c.id]] || BRUSHES.find(x => x.cat === c.id);
+    const on = c.id === curCat;
     const btn = document.createElement('button');
-    btn.className = `px-2 py-1.5 rounded-lg text-xs whitespace-nowrap transition ${on ? 'font-semibold bg-white shadow-sm text-blue-600' : 'font-medium text-gray-700'}`;
-    btn.innerHTML = `<span class="mr-0.5">${b.icon}</span>${b.name.replace(/ \(.+\)$/, '')}`;
-    btn.onclick = () => selectBrushTool(id);
+    btn.className = `shrink-0 flex flex-col items-center justify-center px-1.5 py-1 rounded-xl min-w-[4rem] transition border ${on ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white/70 text-gray-800 border-black/5 hover:bg-white'} ${openCat === c.id ? 'ring-2 ring-blue-300' : ''}`;
+    btn.innerHTML = `<span class="text-[13px] leading-none">${c.icon} <b class="text-[11px] align-middle">${c.name}</b></span>
+      <span class="text-[10px] leading-tight mt-0.5 truncate max-w-[5.2rem] ${on ? 'text-blue-100' : 'text-gray-500'}">${escapeHtml(last.name.replace(/ \(.+\)$/, ''))} ▾</span>`;
+    btn.title = `${c.name} — 누르면 종류별 도구 창`;
+    btn.onclick = () => openCategory(c.id);
     wrap.appendChild(btn);
   });
 }
 
+// 종류 버튼을 누르면: 그 종류의 마지막 도구를 바로 쥐고, 고르는 창을 띄움 (같은 버튼 다시 누르면 닫힘)
+function openCategory(catId) {
+  const panel = $('toolboxPanel');
+  const isOpen = !panel.classList.contains('hidden') && state.openCat === catId;
+  const last = state.catLast[catId] && BRUSH_MAP[state.catLast[catId]] ? state.catLast[catId] : BRUSHES.find(x => x.cat === catId).id;
+  if (catOf(state.tool) !== catId) selectBrushTool(last);
+  if (isOpen) { panel.classList.add('hidden'); renderCategoryBar(); return; }
+  state.openCat = catId;
+  // 다른 떠 있는 창은 닫기
+  ['colorPanel', 'layerPanel', 'penPanel'].forEach(id => $(id).classList.add('hidden'));
+  panel.classList.remove('hidden');
+  renderToolbox();
+  renderCategoryBar();
+}
+function closeToolbox() { $('toolboxPanel').classList.add('hidden'); renderCategoryBar(); }
+
+/* 종류별 도구 창 */
 function renderToolbox() {
   const panel = $('toolboxPanel');
   if (panel.classList.contains('hidden')) return;
+  const cat = TOOL_CATS.find(c => c.id === state.openCat) || TOOL_CATS[0];
+  $('toolboxTitle').textContent = `${cat.icon} ${cat.name}`;
   const body = $('toolboxBody');
   body.innerHTML = '';
-  const all = Object.values(BRUSH_MAP);
-  BRUSH_GROUPS.forEach(g => {
-    const items = all.filter(x => x.group === g);
-    if (g === '내 브러시') {
-      const bar = document.createElement('div');
-      bar.className = 'flex items-center gap-2 p-2 rounded-xl bg-blue-50';
-      bar.innerHTML = `<div class="flex-1 text-[11px] text-blue-900"><b>지금 도구 설정을 내 브러시로 저장</b><br/>굵기·투명도(선택하면 색도)를 기억합니다</div>
-        <label class="text-[11px] flex items-center gap-1"><input type="checkbox" id="cbKeepColor" class="w-3.5 h-3.5" />색 포함</label>
-        <button id="cbSave" class="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-semibold">⭐ 저장</button>`;
-      body.appendChild(bar);
-      bar.querySelector('#cbSave').onclick = () => {
-        renamingLayer = null; renamingProjectId = null;
-        pendingBrushKeepColor = bar.querySelector('#cbKeepColor').checked;
-        $('renameModal').querySelector('h3').textContent = '내 브러시 이름';
-        $('renameInput').value = `${brushDef().name.replace(/ \(.+\)$/, '')} ${Math.round(baseSize())}`;
-        namingBrush = true;
-        $('renameModal').classList.remove('hidden');
-      };
-      if (!items.length) return;
+  const all = Object.values(BRUSH_MAP).filter(x => x.cat === cat.id);
+  const mine = all.filter(x => x.custom), base = all.filter(x => !x.custom);
+  const grid = document.createElement('div');
+  grid.className = 'grid grid-cols-3 gap-1.5';
+  [...mine, ...base].forEach(b => {
+    const on = b.id === state.tool;
+    const btn = document.createElement('button');
+    btn.className = `relative rounded-xl p-1.5 text-left border-2 transition bg-white ${on ? 'border-blue-600' : 'border-transparent hover:border-gray-200'}`;
+    const prev = document.createElement('canvas');
+    prev.width = 220; prev.height = 64;
+    prev.className = 'w-full rounded-md bg-[#fbfaf7] block';
+    prev.style.aspectRatio = '220 / 64';
+    btn.appendChild(prev);
+    const label = document.createElement('div');
+    label.className = 'text-[11px] font-semibold text-gray-800 mt-1 truncate';
+    label.textContent = `${b.icon} ${b.name}`;
+    btn.appendChild(label);
+    if (b.hint) {
+      const hint = document.createElement('div');
+      hint.className = 'text-[10px] text-gray-400 truncate';
+      hint.textContent = b.hint;
+      btn.appendChild(hint);
     }
-    const sec = document.createElement('div');
-    sec.innerHTML = `<div class="text-[11px] font-semibold text-gray-500 mb-1.5">${g}</div>`;
-    const grid = document.createElement('div');
-    grid.className = 'grid grid-cols-3 gap-1.5';
-    items.forEach(b => {
-      const on = b.id === state.tool;
-      const btn = document.createElement('button');
-      btn.className = `rounded-xl p-1.5 text-left border-2 transition bg-white ${on ? 'border-blue-600' : 'border-transparent hover:border-gray-200'}`;
-      const prev = document.createElement('canvas');
-      prev.width = 220; prev.height = 64;
-      prev.className = 'w-full rounded-md bg-[#fbfaf7] block';
-      prev.style.aspectRatio = '220 / 64';
-      btn.appendChild(prev);
-      const label = document.createElement('div');
-      label.className = 'text-[11px] font-semibold text-gray-800 mt-1 truncate';
-      label.textContent = `${b.icon} ${b.name}`;
-      btn.appendChild(label);
-      btn.onclick = () => { selectBrushTool(b.id); $('toolboxPanel').classList.add('hidden'); syncToolboxButton(); };
-      if (b.custom) {
-        btn.classList.add('relative');
-        const del = document.createElement('span');
-        del.className = 'absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/50 text-white text-[10px] flex items-center justify-center';
-        del.textContent = '✕';
-        del.onclick = async (e) => { e.stopPropagation(); if (await askConfirm('내 브러시 삭제', `'${b.name}'을(를) 지울까요?`)) deleteCustomBrush(b.id); };
-        btn.appendChild(del);
-      }
-      grid.appendChild(btn);
-      drawBrushPreview(prev, b);
-    });
-    sec.appendChild(grid);
-    body.appendChild(sec);
+    btn.onclick = () => { selectBrushTool(b.id); closeToolbox(); };
+    if (b.custom) {
+      const del = document.createElement('span');
+      del.className = 'absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/50 text-white text-[10px] flex items-center justify-center';
+      del.textContent = '✕';
+      del.onclick = async (e) => { e.stopPropagation(); if (await askConfirm('내 브러시 삭제', `'${b.name}'을(를) 지울까요?`)) deleteCustomBrush(b.id); };
+      btn.appendChild(del);
+    }
+    grid.appendChild(btn);
+    drawBrushPreview(prev, b);
   });
+  body.appendChild(grid);
+  const cur = brushDef();
+  if (!cur.action && cur.cat === cat.id) {
+    const bar = document.createElement('div');
+    bar.className = 'flex items-center gap-2 p-2 rounded-xl bg-blue-50 mt-1';
+    bar.innerHTML = `<div class="flex-1 text-[11px] text-blue-900"><b>⭐ 지금 설정을 내 브러시로 저장</b><br/>'${escapeHtml(cur.name)}'의 굵기·투명도(선택하면 색도)를 기억합니다</div>
+      <label class="text-[11px] flex items-center gap-1"><input type="checkbox" id="cbKeepColor" class="w-3.5 h-3.5" />색 포함</label>
+      <button id="cbSave" class="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-semibold">저장</button>`;
+    body.appendChild(bar);
+    bar.querySelector('#cbSave').onclick = () => {
+      renamingLayer = null; renamingProjectId = null;
+      pendingBrushKeepColor = bar.querySelector('#cbKeepColor').checked;
+      $('renameModal').querySelector('h3').textContent = '내 브러시 이름';
+      $('renameInput').value = `${cur.name.replace(/ \(.+\)$/, '')} ${Math.round(baseSize())}`;
+      namingBrush = true;
+      $('renameModal').classList.remove('hidden');
+    };
+  }
 }
 
 // 도구함의 각 칸에 실제 붓으로 그은 견본을 그린다
@@ -656,11 +832,11 @@ function drawBrushPreview(canvas, b) {
   }
   const tmp = document.createElement('canvas'); tmp.width = canvas.width; tmp.height = canvas.height;
   const tctx = ctx2d(tmp, true);
-  if (b.erase || b.id === 'smudge') {
+  if (b.erase || b.eng === 'smudge' || b.eng === 'waterbrush') {
     // 지우개·문지르기는 먼저 칠해 둔 위에서 시연
     tctx.fillStyle = state.color.toLowerCase() === '#ffffff' ? '#1c1c1e' : cssColor(state.color);
     tctx.globalAlpha = 0.85; tctx.fillRect(10, 12, canvas.width - 20, canvas.height - 24); tctx.globalAlpha = 1;
-    if (b.id === 'smudge') { tctx.fillStyle = '#f59e0b'; tctx.fillRect(canvas.width / 2, 12, canvas.width / 2 - 10, canvas.height - 24); }
+    if (b.eng === 'smudge' || b.eng === 'waterbrush') { tctx.fillStyle = '#f59e0b'; tctx.fillRect(canvas.width / 2, 12, canvas.width / 2 - 10, canvas.height - 24); }
   }
   const savedTool = state.tool, savedSize = state.toolSizes[b.id];
   T.draw = tctx; T.drawCanvas = tmp; T.glazeCanvas = previewGlaze; T.glaze = ctx2d(previewGlaze);

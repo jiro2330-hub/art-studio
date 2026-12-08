@@ -133,7 +133,7 @@ function setColor(hex, opts = {}) {
   updateActiveColorChips();
   if (!opts.noPanel) renderColorPanel(true);
   saveColorState();
-  if (typeof renderToolbox === 'function' && !$('toolboxPanel').classList.contains('hidden')) renderToolbox();
+  if (typeof renderToolbox === 'function') renderToolbox();
 }
 function activeHex() { return colorState.slot === 'sub' ? colorState.sub : state.color; }
 
@@ -443,7 +443,26 @@ function renderPalettes() {
   NATURE_PALETTES.forEach(p => mk(p.name, p.colors, false, true));
 }
 
+// 도구함 아랫줄의 '최근 색' 8칸
+function renderRecentSwatches() {
+  const wrap = $('recentSwatches');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const list = colorState.history.slice(0, 8);
+  if (!list.length) { wrap.innerHTML = '<span class="text-[10px] text-gray-400 whitespace-nowrap">칠하면 여기에 쌓여요</span>'; return; }
+  list.forEach(hex => {
+    const b = document.createElement('button');
+    b.className = 'swatch hover:scale-110';
+    b.style.background = cssColor(hex);
+    b.dataset.color = hex; b.title = hex;
+    b.onclick = () => { colorState.slot = 'main'; setColor(hex); };
+    wrap.appendChild(b);
+  });
+  if (typeof refreshSwatchSelection === 'function') refreshSwatchSelection();
+}
+
 function renderHistory() {
+  renderRecentSwatches();
   const wrap = $('cpHistory');
   if (!wrap) return;
   wrap.innerHTML = '';
@@ -461,6 +480,8 @@ function openColorPanel(toggle = true) {
   const p = $('colorPanel');
   if (toggle) p.classList.toggle('hidden'); else p.classList.remove('hidden');
   if (!p.classList.contains('hidden')) {
+    ['toolboxPanel', 'layerPanel', 'penPanel'].forEach(id => $(id).classList.add('hidden'));
+    if (typeof renderCategoryBar === 'function') renderCategoryBar();
     const [r, g, b] = hexToRgbArr(activeHex());
     const hsv = rgbToHsv(r, g, b); if (hsv.s < 0.001) hsv.h = colorState.hsv.h;
     colorState.hsv = hsv;
@@ -518,4 +539,5 @@ function initColorSystem() {
   $('cpEyedrop').onclick = () => { $('colorPanel').classList.add('hidden'); selectBrushTool('eyedropper'); };
   document.querySelectorAll('#cpTabs button').forEach(b => { b.onclick = () => { colorState.tab = b.dataset.tab; saveColorState(); renderColorPanel(); }; });
   updateActiveColorChips();
+  renderRecentSwatches();
 }

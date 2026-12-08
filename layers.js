@@ -206,14 +206,14 @@ let renamingLayer = null;
 
 /* 저장·불러오기용 */
 function serializeLayers() {
-  return state.layers.map(L => ({ name: L.name, visible: L.visible, opacity: L.opacity, blend: L.blend, alphaLock: L.alphaLock, data: L.canvas.toDataURL('image/png') }));
+  return state.layers.map(L => ({ name: L.name, visible: L.visible, opacity: L.opacity, blend: L.blend, alphaLock: L.alphaLock, isStyle: !!L.isStyle, data: L.canvas.toDataURL('image/png') }));
 }
 async function restoreLayers(list) {
   layerSeq = 1;
   state.layers = [];
   for (const it of list) {
     const L = makeLayer(it.name);
-    Object.assign(L, { visible: it.visible !== false, opacity: it.opacity ?? 1, blend: it.blend || 'normal', alphaLock: !!it.alphaLock });
+    Object.assign(L, { visible: it.visible !== false, opacity: it.opacity ?? 1, blend: it.blend || 'normal', alphaLock: !!it.alphaLock, isStyle: !!it.isStyle });
     if (it.data) { const img = await loadImage(it.data); L.ctx.drawImage(img, 0, 0, state.canvasW, state.canvasH); }
     state.layers.push(L);
   }
@@ -222,7 +222,11 @@ async function restoreLayers(list) {
 }
 
 function initLayerPanel() {
-  $('btnLayers').onclick = () => { $('layerPanel').classList.toggle('hidden'); renderLayerPanel(); };
+  $('btnLayers').onclick = () => {
+    $('layerPanel').classList.toggle('hidden');
+    if (!$('layerPanel').classList.contains('hidden')) { ['toolboxPanel', 'colorPanel', 'penPanel'].forEach(id => $(id).classList.add('hidden')); renderCategoryBar(); }
+    renderLayerPanel();
+  };
   $('closeLayerPanel').onclick = () => $('layerPanel').classList.add('hidden');
   $('layerAdd').onclick = () => addLayer();
   $('layerDup').onclick = () => addLayer(activeLayer());

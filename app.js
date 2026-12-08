@@ -7,7 +7,7 @@
 /* =========================================================================
    1. 화풍 프리셋
    ========================================================================= */
-const CATEGORIES = ['전체', '내 스타일', '시대별 사조', '거장 화가', '동양·전통', '현대·일러스트'];
+const CATEGORIES = ['전체', '★ 즐겨찾기', '최근 사용', '내 스타일', '시대별 사조', '거장 화가', '동양·전통', '현대·일러스트'];
 
 const STYLES = [
   { id: 'renaissance', category: '시대별 사조', name: '르네상스', subtitle: '고전 유화·키아로스쿠로', color: '#8B5A2B', strength: 62, engine: 'toneVignette', params: { r: 1.15, g: 1.02, b: 0.78, contrast: 1.25, vignette: 0.55, grain: 14 } },
@@ -65,6 +65,10 @@ const state = {
   engineMode: 'ai',          // 'ai' | 'filter'
   // 펜 설정 (기기에 저장)
   pen: { sensitivity: 50, stabilize: 25, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true },
+  // 화풍 패널 (기기에 저장)
+  styleOpt: { target: 'photo', toLayer: false, autoReapply: true, favs: [], recents: [], showPreview: true, detailsOpen: false },
+  lastApply: null,           // 마지막 적용 (강도 바꾸면 다시 적용할 때 사용)
+  styleHistory: [],          // 적용 기록 (최근 6개)
   // AI 화풍 옵션 (기기에 저장)
   ai: { colorKeep: false, detail: 35, brushScale: 1 },
   aiMaxSide: 512,
@@ -91,7 +95,8 @@ const state = {
   tool: 'pencil_hb',
   toolSizes: {},             // 도구마다 따로 기억하는 굵기
   toolOpacity: {},           // 도구마다 따로 기억하는 투명도
-  recentTools: ['pencil_hb', 'watercolor', 'marker', 'eraser'],
+  catLast: {},               // 종류별로 마지막에 쓴 도구
+  openCat: 'pencil',
   lastDrawTool: 'pencil_hb',
   color: '#1c1c1e',
   brushOpacity: 1.0,
@@ -892,18 +897,22 @@ function clearPhotoPreviews() { photoPreviews.clear(); previewJob++; updatePrevi
 function updatePreviewButton(text) {
   const btn = $('btnPreviewStyles');
   if (!btn) return;
-  btn.textContent = text || (state.showPhotoPreview ? '📷 내 사진 미리보기 켜짐 (끄기)' : '📷 내 사진으로 미리보기');
-  btn.classList.toggle('bg-blue-50', !!state.showPhotoPreview);
-  btn.classList.toggle('text-blue-700', !!state.showPhotoPreview);
+  const needModel = state.engineMode === 'ai' && !(AI.sp && AI.tr);
+  btn.textContent = text || (!state.styleOpt.showPreview ? '📷 카드에 내 그림 미리보기 켜기'
+    : needModel ? '📷 AI로 미리보기 만들기 (모델 불러옴)' : '📷 미리보기 켜짐 · 끄기');
+  btn.classList.toggle('bg-blue-50', !!state.styleOpt.showPreview);
+  btn.classList.toggle('text-blue-700', !!state.styleOpt.showPreview);
 }
-async function buildPhotoPreviews() {
+async function buildPhotoPreviews(force) {
   const job = ++previewJob;
   const mode = state.engineMode;
+  // AI 미리보기는 모델(12MB)을 받아야 하므로 사용자가 누를 때만 시작
+  if (mode === 'ai' && !(AI.sp && AI.tr) && !force) { updatePreviewButton(); return; }
   const styles = visibleStyles().filter(s => s.id !== 'custom' || state.customStyleCanvas);
-  // 미리보기용 작은 사진 (카드 비율 4:3로 가운데 자르기)
+  // 미리보기용 작은 그림 (카드 비율 4:3로 가운데 자르기) — 변환 대상(사진/사진+내 그림/내 그림)과 같게
   const srcW = mode === 'ai' ? 320 : 480, srcH = Math.round(srcW * 3 / 4);
   const src = document.createElement('canvas'); src.width = srcW; src.height = srcH;
-  const o = state.originalCanvas;
+  const o = getStyleSource();
   const ratio = Math.max(srcW / o.width, srcH / o.height);
   const dw = o.width * ratio, dh = o.height * ratio;
   getCtx(src).drawImage(o, (srcW - dw) / 2, (srcH - dh) / 2, dw, dh);
@@ -913,7 +922,7 @@ async function buildPhotoPreviews() {
   }
   let done = 0;
   for (const s of styles) {
-    if (job !== previewJob || !state.showPhotoPreview) return;
+    if (job !== previewJob || !state.styleOpt.showPreview) return;
     const key = `${mode}|${s.id}`;
     if (!photoPreviews.has(key)) {
       updatePreviewButton(`미리보기 만드는 중 ${done}/${styles.length}`);
@@ -1092,7 +1101,7 @@ function currentSource() { return state.hasTransformed ? state.transformedCanvas
 
 function fitCanvasStage() {
   const vw = canvasViewport.clientWidth - 40;
-  const vh = canvasViewport.clientHeight - 108;
+  const vh = canvasViewport.clientHeight - 150; // 아래 두 줄 도구함 자리
   if (vw <= 0 || vh <= 0) return;
   const scale = Math.min(vw / state.canvasW, vh / state.canvasH);
   canvasStage.style.width = `${Math.round(state.canvasW * scale)}px`;
@@ -1224,14 +1233,14 @@ function loadSourceCanvas(sourceCanvas, resetDrawing = true) {
   }
 
   state.zoom = 1.0; state.panX = 0; state.panY = 0;
+  state.lastApply = null;
   if (typeof clearPhotoPreviews === 'function') {
     clearPhotoPreviews();
-    if (state.showPhotoPreview) { renderStyleGrid(); setTimeout(buildPhotoPreviews, 300); }
+    if (state.styleOpt.showPreview) { renderStyleGrid(); setTimeout(buildPhotoPreviews, 300); }
   }
   fitCanvasStage();
   renderGrid();
   if (state.isOutlineMode) regenerateOutline(); else renderBackground();
-  updatePhotoPalette();
 }
 
 async function regenerateOutline() {
@@ -1252,18 +1261,6 @@ function scheduleOutline() {
   outlineTimer = setTimeout(regenerateOutline, 90);
 }
 
-function updatePhotoPalette() {
-  const wrap = $('photoSwatches');
-  wrap.innerHTML = '';
-  const small = document.createElement('canvas');
-  const s = Math.min(1, 200 / Math.max(state.canvasW, state.canvasH));
-  small.width = Math.max(1, Math.round(state.canvasW * s)); small.height = Math.max(1, Math.round(state.canvasH * s));
-  small.getContext('2d').drawImage(currentSource(), 0, 0, small.width, small.height);
-  const pal = kmeansPalette(small, 8)
-    .sort((a, b) => (0.299*a.rgb[0] + 0.587*a.rgb[1] + 0.114*a.rgb[2]) - (0.299*b.rgb[0] + 0.587*b.rgb[1] + 0.114*b.rgb[2]));
-  pal.forEach(p => wrap.appendChild(makeSwatch(rgbToHex(p.rgb))));
-  refreshSwatchSelection();
-}
 
 /* =========================================================================
    10. 드로잉 (애플 펜슬 / 손가락) + Undo/Redo + 핀치 줌/팬
@@ -1414,7 +1411,7 @@ function beginStroke(e) {
     }
     return;
   }
-  if (!b.erase && b.eng !== 'smudge') pushColorHistory(state.color);
+  if (!b.erase && b.eng !== 'smudge' && b.eng !== 'waterbrush') pushColorHistory(state.color);
   strokePointerId = e.pointerId;
   strokeBackup = drawCtx.getImageData(0, 0, state.canvasW, state.canvasH);
   try { inputSurface.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1783,8 +1780,7 @@ async function loadProjectFromGallery(p) {
       state.hasTransformed = true;
       updateCompareUI();
       if (state.isOutlineMode) regenerateOutline(); else renderBackground();
-      updatePhotoPalette();
-    }
+        }
     if (p.layers && p.layers.length) {
       await restoreLayers(p.layers);
       resetUndo();
@@ -1806,7 +1802,7 @@ async function loadProjectFromGallery(p) {
    ========================================================================= */
 const thumbCache = new Map();
 function getStyleThumb(style) {
-  if (state.showPhotoPreview) {
+  if (state.styleOpt.showPreview) {
     const pv = photoPreviews.get(`${state.engineMode}|${style.id}`);
     if (pv) return pv;
   }
@@ -1825,7 +1821,7 @@ function buildThumbsLazily() {
     t.getContext('2d').drawImage(img, 0, 48, 384, 288, 0, 0, 160, 120);
     thumbCache.set(s.id, t.toDataURL('image/jpeg', 0.8));
     const el = document.querySelector(`[data-thumb="${s.id}"]`);
-    if (el && !(state.showPhotoPreview && photoPreviews.has(`${state.engineMode}|${s.id}`))) { el.src = thumbCache.get(s.id); el.style.opacity = '1'; }
+    if (el && !(state.styleOpt.showPreview && photoPreviews.has(`${state.engineMode}|${s.id}`))) { el.src = thumbCache.get(s.id); el.style.opacity = '1'; }
     (window.requestIdleCallback || ((f) => setTimeout(f, 30)))(step);
   };
   setTimeout(step, 400);
@@ -1838,7 +1834,7 @@ function renderCategories() {
     const btn = document.createElement('button');
     btn.textContent = cat;
     btn.className = `px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${state.selectedCategory === cat ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`;
-    btn.onclick = () => { state.selectedCategory = cat; renderCategories(); renderStyleGrid(); if (state.showPhotoPreview) buildPhotoPreviews(); };
+    btn.onclick = () => { state.selectedCategory = cat; renderCategories(); renderStyleGrid(); if (state.styleOpt.showPreview) buildPhotoPreviews(); };
     wrap.appendChild(btn);
   });
 }
@@ -1846,19 +1842,26 @@ function renderCategories() {
 function visibleStyles() {
   const all = [CUSTOM_STYLE, ...STYLES];
   if (state.selectedCategory === '전체') return all;
+  if (state.selectedCategory === '★ 즐겨찾기') return state.styleOpt.favs.map(id => all.find(x => x.id === id)).filter(Boolean);
+  if (state.selectedCategory === '최근 사용') return state.styleOpt.recents.map(id => all.find(x => x.id === id)).filter(Boolean);
   return all.filter(s => s.category === state.selectedCategory);
 }
 
 function renderStyleGrid() {
   const grid = $('styleGrid');
   grid.innerHTML = '';
-  visibleStyles().forEach(s => {
+  const list = visibleStyles();
+  if (!list.length) {
+    grid.innerHTML = `<div class="col-span-2 py-10 text-center text-xs text-gray-400">${state.selectedCategory === '★ 즐겨찾기' ? '카드 오른쪽 위의 ☆를 누르면 여기에 모입니다.' : '화풍을 입히면 여기에 쌓입니다.'}</div>`;
+    return;
+  }
+  list.forEach(s => {
     const isSel = state.selectedStyle.id === s.id;
     const isCustom = s.id === 'custom';
     const disabled = isCustom && state.engineMode === 'filter';
     const thumb = getStyleThumb(s);
     const card = document.createElement('button');
-    card.className = `text-left p-2 rounded-xl bg-white border-2 transition shadow-sm active:scale-[0.97] ${isSel ? 'border-blue-600 ring-2 ring-blue-100' : 'border-transparent hover:border-gray-200'} ${disabled ? 'opacity-40' : ''}`;
+    card.className = `relative text-left p-2 rounded-xl bg-white border-2 transition shadow-sm active:scale-[0.97] ${isSel ? 'border-blue-600 ring-2 ring-blue-100' : 'border-transparent hover:border-gray-200'} ${disabled ? 'opacity-40' : ''}`;
     let visual;
     if (isCustom && !thumb) {
       visual = `<div class="style-thumb flex flex-col items-center justify-center text-gray-500 border border-dashed border-gray-300 bg-gray-50"><span class="text-xl leading-none">＋</span><span class="text-[10px] mt-1">그림 사진 고르기</span></div>`;
@@ -1872,6 +1875,19 @@ function renderStyleGrid() {
         ${isSel ? '<span class="text-blue-600 text-xs font-bold">✓</span>' : ''}
       </div>
       <div class="text-[10px] text-gray-400 truncate mt-0.5">${s.subtitle}</div>`;
+    // 즐겨찾기 별
+    const fav = state.styleOpt.favs.includes(s.id);
+    const star = document.createElement('span');
+    star.className = `absolute top-3 right-3 w-6 h-6 rounded-full flex items-center justify-center text-sm ${fav ? 'bg-yellow-400 text-white' : 'bg-black/35 text-white'}`;
+    star.textContent = fav ? '★' : '☆';
+    star.title = fav ? '즐겨찾기 빼기' : '즐겨찾기';
+    star.onclick = (e) => {
+      e.stopPropagation();
+      const f = state.styleOpt.favs;
+      state.styleOpt.favs = f.includes(s.id) ? f.filter(x => x !== s.id) : [...f, s.id];
+      saveSettings(); renderStyleGrid();
+    };
+    card.appendChild(star);
     card.onclick = () => {
       if (disabled) { showToast("'내 그림으로'는 AI 화풍에서만 쓸 수 있습니다."); return; }
       if (isCustom && (!state.customStyleCanvas || isSel)) { $('styleInput').click(); return; }
@@ -1899,7 +1915,7 @@ function setEngineMode(mode) {
     : '필터로 즉시 바꿉니다. 빠르지만 그림을 새로 그리지는 않습니다.';
   if (mode === 'filter' && state.selectedStyle.id === 'custom') selectStyle(STYLES[8]);
   else renderStyleGrid();
-  if (state.showPhotoPreview) buildPhotoPreviews();
+  if (state.styleOpt.showPreview) buildPhotoPreviews();
 }
 
 function syncAIOptions() {
@@ -1912,7 +1928,7 @@ function syncAIOptions() {
 function aiOptionChanged() {
   saveSettings();
   for (const k of [...photoPreviews.keys()]) if (k.startsWith('ai|')) photoPreviews.delete(k);
-  if (state.showPhotoPreview && state.engineMode === 'ai') { renderStyleGrid(); buildPhotoPreviews(); }
+  if (state.styleOpt.showPreview && state.engineMode === 'ai') { renderStyleGrid(); buildPhotoPreviews(); }
 }
 
 function initSwatches() {
@@ -1947,7 +1963,96 @@ function setProgress(title, ratio) {
   $('processingPercent').textContent = pct;
 }
 
-async function applySelectedStyle() {
+/* 화풍을 입힐 대상: 사진 / 사진+내 그림 / 내 그림만 (그린 것까지 화풍으로 '완성') */
+function getStyleSource() {
+  const t = state.styleOpt.target;
+  if (t === 'photo' || !state.layers || !state.layers.length) return state.originalCanvas;
+  const c = document.createElement('canvas'); c.width = state.canvasW; c.height = state.canvasH;
+  const ctx = getCtx(c);
+  if (t === 'photo+draw') ctx.drawImage(state.originalCanvas, 0, 0);
+  else { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height); }
+  // 이전 화풍 결과 레이어는 빼고 (화풍 위에 화풍이 겹치지 않게)
+  for (const L of state.layers) {
+    if (!L.visible || L.opacity <= 0 || L.isStyle) continue;
+    ctx.save(); ctx.globalAlpha = L.opacity; ctx.globalCompositeOperation = L.blend === 'normal' ? 'source-over' : L.blend;
+    ctx.drawImage(L.canvas, 0, 0); ctx.restore();
+  }
+  return c;
+}
+
+// 결과를 배경(사진 자리)에 넣거나, 새 레이어로 넣음
+function commitStyleResult(result, style, reapply) {
+  const toLayer = state.styleOpt.toLayer || state.styleOpt.target !== 'photo';
+  if (!toLayer) {
+    const tctx = getCtx(state.transformedCanvas);
+    tctx.clearRect(0, 0, state.canvasW, state.canvasH);
+    tctx.drawImage(result, 0, 0);
+    state.hasTransformed = true;
+    state.lastApply = { styleId: style.id, kind: 'bg' };
+    if (state.isOutlineMode) regenerateOutline(); else renderBackground();
+    updateCompareUI();
+    return;
+  }
+  const prevActive = activeLayer();
+  let L = reapply && state.lastApply && state.lastApply.layer && state.layers.includes(state.lastApply.layer) ? state.lastApply.layer : null;
+  if (L) {
+    // 같은 결과 레이어를 새 강도로 덮어쓰기 (실행 취소 가능)
+    setActiveLayer(state.layers.indexOf(L));
+    const before = L.ctx.getImageData(0, 0, state.canvasW, state.canvasH);
+    L.ctx.clearRect(0, 0, state.canvasW, state.canvasH);
+    L.ctx.drawImage(result, 0, 0);
+    recordChange(before, null);
+  } else {
+    if (state.layers.length >= LAYER_MAX) { showToast(`레이어가 가득 찼습니다(${LAYER_MAX}장). 레이어를 하나 지운 뒤 다시 시도하세요.`, 3500); return; }
+    L = makeLayer(`🎨 ${style.name}`);
+    L.isStyle = true;
+    L.ctx.drawImage(result, 0, 0);
+    // 사진만 바꾼 결과는 맨 아래(내 그림 밑), 그림까지 바꾼 결과는 맨 위
+    const idx = state.styleOpt.target === 'photo' ? 0 : state.layers.length;
+    insertLayerAt(L, idx);
+    pushStructUndo({ kind: 'add', layer: L, index: idx });
+  }
+  // 그리던 레이어로 다시 돌아감
+  if (prevActive && state.layers.includes(prevActive)) setActiveLayer(state.layers.indexOf(prevActive));
+  state.lastApply = { styleId: style.id, kind: 'layer', layer: L };
+  scheduleLayerThumbs();
+}
+
+/* 적용 기록: 최근 6개 결과를 다시 불러올 수 있음 */
+function pushStyleHistory(result, style) {
+  const t = document.createElement('canvas'); t.width = 96; t.height = 72;
+  const tctx = t.getContext('2d'); tctx.imageSmoothingQuality = 'high';
+  const r = Math.max(96 / result.width, 72 / result.height);
+  tctx.drawImage(result, (96 - result.width * r) / 2, (72 - result.height * r) / 2, result.width * r, result.height * r);
+  const entry = { thumb: t.toDataURL('image/jpeg', 0.8), styleId: style.id, name: style.name, target: state.styleOpt.target, w: result.width, h: result.height, blob: null };
+  result.toBlob(bl => { entry.blob = bl; }, 'image/jpeg', 0.92);
+  state.styleHistory = [entry, ...state.styleHistory].slice(0, 6);
+  renderStyleHistory();
+}
+function renderStyleHistory() {
+  const wrap = $('styleHistory');
+  if (!wrap) return;
+  wrap.parentElement.classList.toggle('hidden', !state.styleHistory.length);
+  wrap.innerHTML = '';
+  state.styleHistory.forEach(h => {
+    const b = document.createElement('button');
+    b.className = 'shrink-0 rounded-lg overflow-hidden border border-black/10 relative';
+    b.title = `${h.name} 다시 넣기`;
+    b.innerHTML = `<img src="${h.thumb}" style="width:56px;height:42px;object-fit:cover;display:block" /><span class="absolute bottom-0 inset-x-0 bg-black/55 text-white text-[9px] truncate px-0.5">${escapeHtml(h.name)}</span>`;
+    b.onclick = async () => {
+      if (!h.blob || h.w !== state.canvasW || h.h !== state.canvasH) { showToast('이 기록은 지금 사진과 크기가 달라 불러올 수 없습니다.'); return; }
+      const bmp = await createImageBitmap(h.blob);
+      const c = document.createElement('canvas'); c.width = h.w; c.height = h.h;
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      const style = [CUSTOM_STYLE, ...STYLES].find(x => x.id === h.styleId) || state.selectedStyle;
+      commitStyleResult(c, style, false);
+      showToast(`'${h.name}' 결과를 다시 넣었습니다.`);
+    };
+    wrap.appendChild(b);
+  });
+}
+
+async function applySelectedStyle(opts = {}) {
   if (isApplying) return;
   const style = state.selectedStyle;
   if (style.id === 'custom' && !state.customStyleCanvas) { $('styleInput').click(); return; }
@@ -1956,6 +2061,7 @@ async function applySelectedStyle() {
   overlay.classList.remove('hidden');
   try {
     let result;
+    const src = getStyleSource();
     if (state.engineMode === 'ai') {
       if (!(AI.sp && AI.tr)) {
         setProgress('AI 모델 불러오는 중...', 0.02);
@@ -1964,22 +2070,21 @@ async function applySelectedStyle() {
       setProgress(`'${style.name}' 화풍으로 그리는 중...`, 0.7);
       await nextFrame();
       const t0 = performance.now();
-      result = await aiStylize(state.originalCanvas, style, state.strength / 100, state.aiMaxSide);
+      result = await aiStylize(src, style, state.strength / 100, state.aiMaxSide);
       console.log(`AI 변환 ${Math.round(performance.now() - t0)}ms (${tf.getBackend()})`);
     } else {
       setProgress(`'${style.name}' 필터 적용 중...`, 0.5);
       await nextFrame();
-      result = runStyleAlgorithm(state.originalCanvas, style, state.strength / 100);
+      result = runStyleAlgorithm(src, style, state.strength / 100);
     }
-    const tctx = getCtx(state.transformedCanvas);
-    tctx.clearRect(0, 0, state.canvasW, state.canvasH);
-    tctx.drawImage(result, 0, 0);
-    state.hasTransformed = true;
     setProgress('완료', 1);
-    if (state.isOutlineMode) regenerateOutline(); else renderBackground();
-    updateCompareUI();
-    updatePhotoPalette();
-    showToast(`'${style.name}' 화풍을 입혔습니다.`);
+    commitStyleResult(result, style, !!opts.reapply);
+    if (!opts.reapply) pushStyleHistory(result, style);
+    state.styleOpt.recents = [style.id, ...state.styleOpt.recents.filter(x => x !== style.id)].slice(0, 10);
+    saveSettings();
+    if (state.selectedCategory === '최근 사용') renderStyleGrid();
+    const where = state.lastApply && state.lastApply.kind === 'layer' ? ' (새 레이어)' : '';
+    showToast(opts.reapply ? `강도 ${state.strength}%로 다시 입혔습니다.` : `'${style.name}' 화풍을 입혔습니다${where}.`);
   } catch (err) {
     console.error(err);
     showToast(`변환하지 못했습니다: ${err.message || err}`, 5000);
@@ -1987,6 +2092,36 @@ async function applySelectedStyle() {
     setTimeout(() => overlay.classList.add('hidden'), 160);
     isApplying = false;
   }
+}
+
+/* 화풍 패널 세부 설정 */
+function syncStyleOptions() {
+  const o = state.styleOpt;
+  document.querySelectorAll('#styleTargetSeg button').forEach(b => b.classList.toggle('on', b.dataset.t === o.target));
+  const forced = o.target !== 'photo';
+  $('styleToLayer').checked = forced || o.toLayer;
+  $('styleToLayer').disabled = forced;
+  $('styleToLayerHint').textContent = forced ? '그린 것까지 바꾸면 항상 새 레이어로 들어갑니다' : '원본 배경은 그대로 두고 지우개로 일부만 지울 수 있음';
+  $('styleAutoReapply').checked = o.autoReapply;
+  $('styleDetails').classList.toggle('hidden', !o.detailsOpen);
+  $('btnStyleDetails').textContent = o.detailsOpen ? '세부 설정 ▴' : '세부 설정 ▾';
+}
+function initStyleOptions() {
+  document.querySelectorAll('#styleTargetSeg button').forEach(b => {
+    b.onclick = () => {
+      state.styleOpt.target = b.dataset.t; state.lastApply = null;
+      saveSettings(); syncStyleOptions();
+      clearPhotoPreviews();
+      if (state.styleOpt.showPreview) { renderStyleGrid(); buildPhotoPreviews(); }
+      const msg = { photo: '사진에만 화풍을 입힙니다.', 'photo+draw': '사진과 내가 그린 것을 합쳐서 화풍을 입힙니다.', draw: '흰 종이 위 내 그림에만 화풍을 입힙니다.' };
+      showToast(msg[b.dataset.t]);
+    };
+  });
+  $('styleToLayer').onchange = (e) => { state.styleOpt.toLayer = e.target.checked; state.lastApply = null; saveSettings(); };
+  $('styleAutoReapply').onchange = (e) => { state.styleOpt.autoReapply = e.target.checked; saveSettings(); };
+  $('btnStyleDetails').onclick = () => { state.styleOpt.detailsOpen = !state.styleOpt.detailsOpen; saveSettings(); syncStyleOptions(); };
+  syncStyleOptions();
+  renderStyleHistory();
 }
 
 /* =========================================================================
@@ -2001,12 +2136,13 @@ function loadSettings() {
     if (saved.aiMaxSide) state.aiMaxSide = saved.aiMaxSide;
     if (saved.toolSizes) state.toolSizes = saved.toolSizes;
     if (saved.toolOpacity) state.toolOpacity = saved.toolOpacity;
-    if (saved.recentTools) state.recentTools = saved.recentTools;
+    if (saved.catLast) state.catLast = saved.catLast;
+    if (saved.styleOpt) Object.assign(state.styleOpt, saved.styleOpt);
     state.wideGamut = !!saved.wideGamut;
   } catch (_) { /* 저장소를 못 쓰는 환경이면 기본값 */ }
 }
 function saveSettings() {
-  try { localStorage.setItem('aas-settings', JSON.stringify({ pen: state.pen, ai: state.ai, aiMaxSide: state.aiMaxSide, toolSizes: state.toolSizes, toolOpacity: state.toolOpacity, recentTools: state.recentTools, wideGamut: !!state.wideGamut })); } catch (_) {}
+  try { localStorage.setItem('aas-settings', JSON.stringify({ pen: state.pen, ai: state.ai, aiMaxSide: state.aiMaxSide, toolSizes: state.toolSizes, toolOpacity: state.toolOpacity, catLast: state.catLast, styleOpt: state.styleOpt, wideGamut: !!state.wideGamut })); } catch (_) {}
 }
 
 function drawPenCurve(markIn) {
@@ -2040,9 +2176,13 @@ function syncPenPanel() {
 }
 
 function initPenPanel() {
-  $('btnPenSettings').onclick = () => { $('penPanel').classList.toggle('hidden'); syncPenPanel(); };
+  $('btnPenSettings').onclick = () => {
+    $('penPanel').classList.toggle('hidden');
+    if (!$('penPanel').classList.contains('hidden')) { ['toolboxPanel', 'colorPanel', 'layerPanel'].forEach(id => $(id).classList.add('hidden')); renderCategoryBar(); }
+    syncPenPanel();
+  };
   $('closePenPanel').onclick = () => $('penPanel').classList.add('hidden');
-  $('penSens').oninput = (e) => { state.pen.sensitivity = Number(e.target.value); $('penSensVal').textContent = e.target.value; drawPenCurve(); saveSettings(); if (!$('toolboxPanel').classList.contains('hidden')) renderToolbox(); };
+  $('penSens').oninput = (e) => { state.pen.sensitivity = Number(e.target.value); $('penSensVal').textContent = e.target.value; drawPenCurve(); saveSettings(); renderToolbox(); };
   $('penStab').oninput = (e) => { state.pen.stabilize = Number(e.target.value); $('penStabVal').textContent = e.target.value; saveSettings(); };
   [['penTilt', 'tilt'], ['penTaper', 'taper'], ['penAuto', 'autoPencil'], ['penGestures', 'gestures'], ['penCursor', 'cursor']].forEach(([id, key]) => {
     $(id).onchange = (e) => { state.pen[key] = e.target.checked; saveSettings(); if (key === 'cursor' && !e.target.checked) hideBrushCursor(); };
@@ -2248,9 +2388,18 @@ $('aiDetail').oninput = (e) => { state.ai.detail = Number(e.target.value); $('ai
 $('aiDetail').onchange = aiOptionChanged;
 $('aiColorKeep').onchange = (e) => { state.ai.colorKeep = e.target.checked; aiOptionChanged(); };
 $('btnPreviewStyles').onclick = () => {
-  state.showPhotoPreview = !state.showPhotoPreview;
-  renderStyleGrid();
-  if (state.showPhotoPreview) buildPhotoPreviews(); else { previewJob++; updatePreviewButton(); }
+  const needModel = state.engineMode === 'ai' && !(AI.sp && AI.tr);
+  if (state.styleOpt.showPreview && !needModel) {
+    state.styleOpt.showPreview = false; previewJob++;
+    saveSettings(); renderStyleGrid(); updatePreviewButton();
+    return;
+  }
+  state.styleOpt.showPreview = true; saveSettings();
+  renderStyleGrid(); buildPhotoPreviews(true);
+};
+$('strengthSlider').onchange = () => {
+  const la = state.lastApply;
+  if (state.styleOpt.autoReapply && la && la.styleId === state.selectedStyle.id) applySelectedStyle({ reapply: true });
 };
 $('strengthSlider').oninput = (e) => {
   state.strength = Number(e.target.value);
@@ -2259,25 +2408,14 @@ $('strengthSlider').oninput = (e) => {
 $('btnApplyStyle').onclick = applySelectedStyle;
 $('btnRestoreOriginal').onclick = () => {
   state.hasTransformed = false;
+  if (state.lastApply && state.lastApply.kind === 'bg') state.lastApply = null;
   state.isCompareMode = false;
   updateCompareUI();
   if (state.isOutlineMode) regenerateOutline(); else renderBackground();
-  updatePhotoPalette();
   showToast('원본 사진으로 되돌렸습니다.');
 };
 
-$('btnToolbox').onclick = () => {
-  const p = $('toolboxPanel');
-  p.classList.toggle('hidden');
-  syncToolboxButton();
-  renderToolbox();
-};
-function syncToolboxButton() {
-  const open = !$('toolboxPanel').classList.contains('hidden');
-  $('btnToolbox').style.background = open ? '#007aff' : '';
-  $('btnToolbox').style.color = open ? '#fff' : '';
-}
-$('closeToolbox').onclick = () => { $('toolboxPanel').classList.add('hidden'); syncToolboxButton(); };
+$('closeToolbox').onclick = closeToolbox;
 
 $('brushSize').oninput = (e) => { state.toolSizes[state.tool] = Number(e.target.value); $('brushSizeVal').textContent = e.target.value; };
 $('brushSize').onchange = () => saveSettings();
@@ -2341,6 +2479,7 @@ window.addEventListener('load', () => {
   loadCustomBrushes();
   initPenPanel();
   syncAIOptions();
+  initStyleOptions();
   initSwatches();
   initColorSystem();
   initLayerPanel();
