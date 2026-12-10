@@ -145,12 +145,12 @@ function drawPrediction(e) {
   predictCtx.clearRect(0, 0, predictCanvas.width, predictCanvas.height);
   const b = brushDef();
   // 손떨림 보정이 강하면 예측이 오히려 어색하므로 끔. 지우개·특수 도구도 제외
-  if (!pred.length || state.pen.stabilize > 35 || b.erase || b.action || b.eng === 'smudge' || b.eng === 'waterbrush') return;
+  if (!pred.length || state.pen.stabilize > 35 || b.erase || b.action || ['smudge', 'waterbrush', 'scatter', 'spatter', 'salt', 'glitter', 'glow', 'blur', 'tint', 'tone', 'roller', 'spray', 'sponge'].includes(b.eng)) return;
   const from = ink.ctrl || ink.raw;
   if (!from) return;
   predictCtx.save();
   predictCtx.globalAlpha = 0.45;
-  predictCtx.strokeStyle = cssColor(state.color);
+  predictCtx.strokeStyle = cssColor(typeof inkColor === 'function' ? inkColor(b) : state.color);
   predictCtx.lineCap = 'round'; predictCtx.lineJoin = 'round';
   predictCtx.lineWidth = Math.max(1, brushSize() * (0.4 + normPressure(ink.info)) * 0.8);
   predictCtx.beginPath();

@@ -266,7 +266,7 @@
           <div class="w-px h-6 bg-black/10 shrink-0"></div>
           <div class="flex items-center gap-2 shrink-0 text-xs">
             <span class="text-gray-500 font-medium">굵기</span>
-            <input type="range" id="brushSize" min="1" max="100" value="3" class="w-20" />
+            <input type="range" id="brushSize" min="0" max="1000" value="400" class="w-24" />
             <span id="brushSizeVal" class="font-mono w-7 text-gray-700">5</span>
           </div>
           <div class="flex items-center gap-2 shrink-0 text-xs">
@@ -282,7 +282,7 @@
       <!-- 종류별 도구 창 (도구함 윗줄 버튼을 누르면 뜸) -->
       <div id="toolboxPanel" class="hidden absolute bottom-[7.4rem] left-1/2 -translate-x-1/2 z-30 glass-bar rounded-2xl w-[560px] max-w-[94%] max-h-[64%] flex flex-col overflow-hidden">
         <div class="px-4 py-2.5 flex items-center justify-between border-b border-black/10 shrink-0">
-          <div class="text-sm font-bold"><span id="toolboxTitle">도구</span> <span class="text-[11px] font-medium text-gray-500 ml-1">견본은 지금 고른 색으로 그려집니다</span></div>
+          <div class="text-sm font-bold"><span id="toolboxTitle">도구</span> <span id="toolboxSub" class="text-[11px] font-medium text-gray-500 ml-1">견본은 지금 고른 색으로 그려집니다</span></div>
           <button id="closeToolbox" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-gray-500">✕</button>
         </div>
         <div id="toolboxBody" class="p-3 overflow-y-auto space-y-3"></div>
@@ -398,10 +398,28 @@
           <div class="space-y-1.5">
             <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">손떨림 보정</span><span id="penStabVal" class="font-mono text-blue-600">25</span></div>
             <input type="range" id="penStab" min="0" max="100" value="25" class="w-full" />
-            <div class="flex justify-between text-[11px] text-gray-400"><span>즉각 반응</span><span>매끈한 선 (조금 늦게 따라옴)</span></div>
+            <div class="flex justify-between text-[11px] text-gray-400"><span>끔 (그대로)</span><span>강하게</span></div>
+            <div class="text-[11px] text-gray-500">천천히 그릴 때만 손떨림을 걸러 내고, 빠르게 그을 땐 늦게 따라오지 않게 자동 조절합니다. 확대해서 그리면 더 세밀해집니다.</div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">최소 굵기</span><span id="penMinVal" class="font-mono text-blue-600">8%</span></div>
+            <input type="range" id="penMin" min="0" max="60" value="8" class="w-full" />
+            <div class="flex justify-between text-[11px] text-gray-400"><span>0% 머리카락처럼 가늘게</span><span>살짝 대도 어느 정도 굵게</span></div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">캔버스 해상도</span><span id="penResInfo" class="text-[11px] text-gray-500"></span></div>
+            <div id="penResSeg" class="seg w-full">
+              <button data-r="1600" class="flex-1">표준 1600</button>
+              <button data-r="2400" class="flex-1">고해상도 2400</button>
+              <button data-r="3200" class="flex-1">최고 3200</button>
+            </div>
+            <div class="text-[11px] text-gray-500">iPad 화면은 실제 픽셀이 2배라, 해상도가 높을수록 가는 선과 확대한 부분이 선명합니다. 높을수록 레이어 수가 줄고(메모리 보호) 필터가 느려집니다.</div>
           </div>
           <div class="space-y-2">
             <label class="flex items-start gap-2"><input type="checkbox" id="penTilt" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>기울기 음영</b><br/><span class="text-gray-500">펜슬을 눕히면 연필·색연필·목탄이 옆면처럼 넓고 연하게 칠해짐</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penGraphite" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>연필은 흑연색</b><br/><span class="text-gray-500">연필(2H~8B·샤프)은 고른 색 대신 등급별 실제 흑연색(은회색)으로 그림. 끄면 고른 색으로</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penWear" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>연필심 닳기</b><br/><span class="text-gray-500">많이 그을수록 심이 뭉툭해져 선이 굵고 부드러워짐(무른 B 연필일수록 빨리). 도구함에서 깎기</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penLayerMix" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>색연필 겹치면 섞임</b><br/><span class="text-gray-500">실제 색연필처럼 노랑 위에 파랑을 칠하면 초록이 됨. 끄면 위 색이 덮음</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penTaper" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>획 시작 가늘게</b><br/><span class="text-gray-500">펜·붓이 종이에 닿는 순간처럼 시작 부분을 가늘게</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penAuto" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>펜슬 감지 시 손가락은 화면 이동</b><br/><span class="text-gray-500">손바닥·손가락이 닿아도 선이 그어지지 않음</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penGestures" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>탭 제스처</b><br/><span class="text-gray-500">두 손가락 탭 = 실행 취소, 세 손가락 탭 = 다시 실행</span></span></label>

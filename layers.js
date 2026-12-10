@@ -2,7 +2,8 @@
    각 레이어는 화면에 겹쳐 놓인 캔버스 하나. 붓은 '활성 레이어'(drawCanvas/drawCtx)에 그린다. */
 'use strict';
 
-const LAYER_MAX = 8;
+// 해상도가 높을수록 레이어 한 장이 차지하는 메모리가 커서 최대 장수를 줄임
+function layerMax() { const r = state.pen.resolution || 2400; return r >= 3200 ? 4 : r >= 2400 ? 6 : 8; }
 const BLEND_MODES = [
   ['normal', '보통'], ['multiply', '곱하기'], ['screen', '스크린'], ['overlay', '오버레이'], ['soft-light', '소프트 라이트'], ['color', '색상']
 ];
@@ -13,7 +14,7 @@ function makeLayer(name) {
   const c = document.createElement('canvas');
   c.width = state.canvasW; c.height = state.canvasH;
   c.className = 'absolute inset-0 w-full h-full block pointer-events-none';
-  return { id: `L${layerSeq++}`, name: name || `레이어 ${layerSeq - 1}`, canvas: c, ctx: ctx2d(c, true), visible: true, opacity: 1, blend: 'normal', alphaLock: false };
+  return { id: `L${layerSeq++}`, name: name || `레이어 ${layerSeq - 1}`, canvas: c, ctx: ctx2d(c, false) /* GPU 캔버스: 붓질이 빠름 */, visible: true, opacity: 1, blend: 'normal', alphaLock: false };
 }
 function activeLayer() { return state.layers[state.activeLayer]; }
 function applyLayerStyle(L) {
@@ -57,16 +58,13 @@ function compositeLayers(ctx) {
 }
 
 /* 알파 잠금: 이미 칠해진 곳에만 색이 들어가게 (선 밖으로 안 나감) */
-function applyAlphaLock(L, beforeFull, rect) {
-  if (!L.alphaLock || !beforeFull) return;
-  const W = state.canvasW, H = state.canvasH;
-  const r = rect || { x: 0, y: 0, w: W, h: H };
-  const x = Math.max(0, Math.floor(r.x)), y = Math.max(0, Math.floor(r.y));
-  const w = Math.min(W, Math.ceil(r.x + r.w)) - x, h = Math.min(H, Math.ceil(r.y + r.h)) - y;
+function applyAlphaLock(L, before, rect) {
+  if (!L.alphaLock || !before) return;
+  const { x, y, w, h } = clampRect(rect);
   if (w <= 0 || h <= 0) return;
-  const img = L.ctx.getImageData(x, y, w, h), d = img.data, b = beforeFull.data;
+  const img = L.ctx.getImageData(x, y, w, h), d = img.data, b = regionOf(before, x, y, w, h).data;
   for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
-    const q = (row * w + col) * 4, bq = ((y + row) * W + (x + col)) * 4;
+    const q = (row * w + col) * 4, bq = q;
     const a = b[bq + 3];
     if (a === 0) { d[q] = d[q + 1] = d[q + 2] = d[q + 3] = 0; }
     else d[q + 3] = a;
@@ -83,7 +81,7 @@ function renderLayerPanel() {
   const label = document.getElementById('layerBtnLabel');
   if (label && state.layers.length) label.textContent = `레이어 ${state.activeLayer + 1}/${state.layers.length}`;
   if (!panel || panel.classList.contains('hidden')) return;
-  $('layerCount').textContent = `${state.layers.length}/${LAYER_MAX}`;
+  $('layerCount').textContent = `${state.layers.length}/${layerMax()}`;
   const list = $('layerList');
   list.innerHTML = '';
   for (let i = state.layers.length - 1; i >= 0; i--) {
@@ -119,7 +117,7 @@ function renderLayerPanel() {
   $('layerOpacity').value = Math.round(L.opacity * 100);
   $('layerOpacityVal').textContent = `${Math.round(L.opacity * 100)}%`;
   $('layerBlend').value = L.blend;
-  $('layerAdd').disabled = $('layerDup').disabled = state.layers.length >= LAYER_MAX;
+  $('layerAdd').disabled = $('layerDup').disabled = state.layers.length >= layerMax();
   $('layerUp').disabled = state.activeLayer >= state.layers.length - 1;
   $('layerDown').disabled = $('layerMerge').disabled = state.activeLayer <= 0;
   $('layerDelete').disabled = state.layers.length <= 1;
@@ -159,7 +157,7 @@ function applyStruct(it, dir) {
 }
 
 function addLayer(dupFrom) {
-  if (state.layers.length >= LAYER_MAX) { showToast(`레이어는 ${LAYER_MAX}개까지 만들 수 있습니다 (iPad 메모리 보호)`); return; }
+  if (state.layers.length >= layerMax()) { showToast(`레이어는 ${layerMax()}개까지 만들 수 있습니다 (iPad 메모리 보호)`); return; }
   const L = makeLayer(dupFrom ? `${dupFrom.name} 복사` : null);
   if (dupFrom) { L.ctx.drawImage(dupFrom.canvas, 0, 0); L.opacity = dupFrom.opacity; L.blend = dupFrom.blend; }
   const idx = state.activeLayer + 1;

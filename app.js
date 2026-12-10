@@ -64,7 +64,7 @@ const state = {
 
   engineMode: 'ai',          // 'ai' | 'filter'
   // 펜 설정 (기기에 저장)
-  pen: { sensitivity: 50, stabilize: 25, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true },
+  pen: { sensitivity: 50, stabilize: 15, minWidth: 8, resolution: 2400, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true },
   // 화풍 패널 (기기에 저장)
   styleOpt: { target: 'photo', toLayer: false, autoReapply: true, favs: [], recents: [], showPreview: true, detailsOpen: false },
   lastApply: null,           // 마지막 적용 (강도 바꾸면 다시 적용할 때 사용)
@@ -663,7 +663,7 @@ function runStyleAlgorithm(srcCanvas, style, strengthRatio) {
       const i = y * w + x, q = i * 4;
       const xr = Math.min(w - 1, x + 1), yd = Math.min(h - 1, y + 1);
       const edge = Math.min(1, (Math.abs(bl[y * w + xr] - bl[i]) + Math.abs(bl[yd * w + x] - bl[i])) / 14);
-      const gran = noise ? (noise[(y & 127) * 128 + (x & 127)] - 0.5) * 22 : 0;
+      const gran = noise ? (noise[(y % TOOTH_SIZE) * TOOTH_SIZE + (x % TOOTH_SIZE)] - 0.5) * 22 : 0;
       // 큰 번짐 자국(bloom): 주변보다 밝은 곳은 더 밝게
       const bloom = Math.max(0, bl[i] - big[i]) * 0.25;
       for (let c = 0; c < 3; c++) {
@@ -1208,9 +1208,13 @@ function renderReference() {
   rc.style.width = `${cssW}px`;
 }
 
+/* 그림 판 해상도는 사진 크기와 상관없이 '펜 설정 > 캔버스 해상도'로 정함.
+   (작은 사진이면 확대해서 깔고, 그 위에 그리는 선은 항상 이 해상도로 선명하게)
+   iPad 화면은 실제 픽셀이 화면 크기의 2배라, 해상도가 낮으면 확대되어 선이 뭉개짐 */
 function loadSourceCanvas(sourceCanvas, resetDrawing = true) {
-  const maxDim = 1600; // 애플 펜슬로 확대해서 그려도 선이 선명하도록
-  const ratio = Math.min(maxDim / sourceCanvas.width, maxDim / sourceCanvas.height, 1);
+  state.sourceImage = sourceCanvas; // 해상도를 바꿀 때 원본에서 다시 만들기 위해 보관
+  const maxDim = state.pen.resolution || 2400;
+  const ratio = maxDim / Math.max(sourceCanvas.width, sourceCanvas.height);
   state.canvasW = Math.round(sourceCanvas.width * ratio);
   state.canvasH = Math.round(sourceCanvas.height * ratio);
 
@@ -1276,14 +1280,29 @@ function cropImageData(full, x, y, w, h) {
   }
   return out;
 }
-function recordChange(beforeFull, rect) {
+// 실행 취소 기록이 iPad 메모리를 과하게 쓰지 않도록 상한 (약 300MB)
+const UNDO_BYTES_MAX = 300 * 1024 * 1024;
+function undoBytes(it) { return it.struct ? ((it.belowBefore ? it.belowBefore.data.length * 2 : 0)) : (it.before.data.length * 2); }
+function trimUndo() {
+  let total = state.undoStack.reduce((a, it) => a + undoBytes(it), 0) + state.redoStack.reduce((a, it) => a + undoBytes(it), 0);
+  while ((state.undoStack.length > UNDO_MAX || total > UNDO_BYTES_MAX) && state.undoStack.length > 1) total -= undoBytes(state.undoStack.shift());
+}
+// before: 획 시작 전 상태 (ImageData 전체 또는 캔버스 사본)
+function regionOf(before, x, y, w, h) {
+  if (before instanceof ImageData) return cropImageData(before, x, y, w, h);
+  return before.getContext('2d').getImageData(x, y, w, h);
+}
+function clampRect(rect) {
   const W = state.canvasW, H = state.canvasH;
   const r = rect || { x: 0, y: 0, w: W, h: H };
   const x = Math.max(0, Math.floor(r.x)), y = Math.max(0, Math.floor(r.y));
-  const w = Math.min(W, Math.ceil(r.x + r.w)) - x, h = Math.min(H, Math.ceil(r.y + r.h)) - y;
+  return { x, y, w: Math.min(W, Math.ceil(r.x + r.w)) - x, h: Math.min(H, Math.ceil(r.y + r.h)) - y };
+}
+function recordChange(before, rect) {
+  const { x, y, w, h } = clampRect(rect);
   if (w <= 0 || h <= 0) return;
-  state.undoStack.push({ layer: activeLayer(), x, y, before: cropImageData(beforeFull, x, y, w, h), after: drawCtx.getImageData(x, y, w, h) });
-  if (state.undoStack.length > UNDO_MAX) state.undoStack.shift();
+  state.undoStack.push({ layer: activeLayer(), x, y, before: regionOf(before, x, y, w, h), after: drawCtx.getImageData(x, y, w, h) });
+  trimUndo();
   state.redoStack = [];
   updateUndoButtons();
   scheduleLayerThumbs();
@@ -1309,7 +1328,15 @@ function updateUndoButtons() {
 
 const touches = new Map();     // 손가락만 (핀치/팬 판정용)
 let strokePointerId = null;    // 지금 선을 긋고 있는 포인터
-let strokeBackup = null;       // 획 시작 전 그림 (핀치로 바뀌면 되돌림, 실행 취소용)
+let strokeBackup = null;       // 획 시작 전 그림 (핀치로 바뀌면 되돌림, 실행 취소용) — 캔버스 사본
+const backupCanvas = document.createElement('canvas');
+function snapshotLayer() {
+  if (backupCanvas.width !== state.canvasW || backupCanvas.height !== state.canvasH) { backupCanvas.width = state.canvasW; backupCanvas.height = state.canvasH; }
+  const bctx = ctx2d(backupCanvas, true);
+  bctx.clearRect(0, 0, state.canvasW, state.canvasH);
+  bctx.drawImage(drawCanvas, 0, 0); // 픽셀을 CPU로 읽지 않고 그대로 복사 → 펜을 대는 순간 지연 없음
+  return backupCanvas;
+}
 let lastPt = null;
 let pinchStartDist = 0, pinchStartZoom = 1;
 let panStartCenter = null, panStartOffset = { x: 0, y: 0 };
@@ -1339,16 +1366,50 @@ function pressureCurve(p) {
   return Math.pow(Math.min(1, Math.max(0, p)), gamma);
 }
 
-const ink = { sm: null, raw: null, ctrl: null, prevMid: null, ps: 0.5, info: null, lastT: 0, lastRaw: null, speed: 0 };
+const ink = { sm: null, raw: null, ctrl: null, prevMid: null, ps: 0.5, info: null, lastT: 0, lastRaw: null, speed: 0, fx: null, fy: null, fp: null };
+
+/* One Euro 필터 (Casiez 외, CHI 2012): 천천히 움직일 땐 손떨림을 강하게 걸러 세밀한 선을 깨끗하게,
+   빠르게 움직일 땐 거의 거르지 않아 선이 펜을 늦게 따라오지 않음. 그림 앱·VR 입력에서 널리 쓰는 방식 */
+class OneEuro {
+  constructor(minCutoff, beta, dCutoff = 1) { this.minCutoff = minCutoff; this.beta = beta; this.dCutoff = dCutoff; this.x = null; this.dx = 0; this.t = null; }
+  static alpha(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
+  filter(x, tMs) {
+    if (this.x === null) { this.x = x; this.t = tMs; return x; }
+    // 같은 시각으로 묶여 들어오는 이벤트도 있어, 펜슬 보고 주기(240Hz)보다 짧게는 보지 않음
+    const dt = Math.max(1 / 240, (tMs - this.t) / 1000); this.t = tMs;
+    const dx = (x - this.x) / dt;
+    this.dx = this.dx + OneEuro.alpha(this.dCutoff, dt) * (dx - this.dx);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    this.x = this.x + OneEuro.alpha(cutoff, dt) * (x - this.x);
+    return this.x;
+  }
+}
+// 손떨림 보정 0~100 → 필터 강도. 0이면 거르지 않음
+function makeFilters() {
+  const s = state.pen.stabilize;
+  if (s <= 0) { ink.fx = ink.fy = null; }
+  else {
+    const minCutoff = 12 * Math.pow(0.04, s / 100); // 12Hz(약함) ~ 0.5Hz(강함)
+    const beta = 0.02 * Math.pow(0.2, s / 100);      // 빠를수록 덜 거름
+    ink.fx = new OneEuro(minCutoff, beta); ink.fy = new OneEuro(minCutoff, beta);
+  }
+  ink.fp = new OneEuro(8, 0.5); // 필압 떨림 (지연이 거의 없도록 약하게)
+}
+function screenToCanvas(cx, cy) {
+  const rect = inputSurface.getBoundingClientRect();
+  return { x: (cx - rect.left) * (state.canvasW / rect.width), y: (cy - rect.top) * (state.canvasH / rect.height) };
+}
 
 function makeInfo(ev, first) {
   const isPen = ev.pointerType === 'pen';
   let pr = 0.5;
   if (isPen && ev.pressure > 0) {
+    const t0 = ev.timeStamp || performance.now();
     const target = pressureCurve(ev.pressure);
-    // 필압 떨림을 부드럽게 (첫 점은 그대로)
-    ink.ps = first ? target : ink.ps + (target - ink.ps) * 0.45;
-    pr = Math.max(0.02, ink.ps);
+    ink.ps = ink.fp ? ink.fp.filter(target, t0) : target;
+    // 최소 굵기: 아주 살짝 대도 이 비율 아래로는 가늘어지지 않음 (0이면 머리카락처럼 가는 선까지)
+    const mn = (state.pen.minWidth ?? 8) / 100;
+    pr = Math.max(0.01, mn + (1 - mn) * ink.ps);
   }
   const { alt, az } = state.pen.tilt ? penAngles(ev) : { alt: Math.PI / 2, az: 0 };
   const raw = getCanvasPoint(ev);
@@ -1368,7 +1429,7 @@ function emitCurve(p, info) {
   const a = ink.prevMid, c = ink.ctrl;
   const b = { x: (c.x + p.x) / 2, y: (c.y + p.y) / 2 };
   const len = Math.hypot(c.x - a.x, c.y - a.y) + Math.hypot(b.x - c.x, b.y - c.y);
-  const steps = Math.min(64, Math.max(1, Math.ceil(len / 1.5)));
+  const steps = Math.min(160, Math.max(1, Math.ceil(len / 1.0)));
   for (let i = 1; i <= steps; i++) {
     const t = i / steps, u = 1 - t;
     brushMove({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y }, info);
@@ -1376,17 +1437,21 @@ function emitCurve(p, info) {
   ink.prevMid = b; ink.ctrl = p;
 }
 function inputStart(ev) {
+  makeFilters();
   const info = makeInfo(ev, true);
   const pt = info.raw;
+  if (ink.fx) { const t = ev.timeStamp || performance.now(); ink.fx.filter(ev.clientX, t); ink.fy.filter(ev.clientY, t); }
   ink.sm = pt; ink.raw = pt; ink.ctrl = null; ink.prevMid = pt; ink.info = info;
   brushBeginStroke(pt, info);
 }
 function inputMove(ev) {
   const info = makeInfo(ev, false);
   const raw = info.raw;
-  // 손떨림 보정: 펜 끝을 고무줄로 끌듯이 따라감 (값이 클수록 매끈하지만 늦게 따라옴)
-  const k = 1 - Math.min(0.92, state.pen.stabilize / 100 * 0.92);
-  ink.sm = { x: ink.sm.x + (raw.x - ink.sm.x) * k, y: ink.sm.y + (raw.y - ink.sm.y) * k };
+  // 손떨림 보정은 '화면 좌표'에서 함 → 확대해서 그리면 더 세밀하게 그려짐
+  if (ink.fx) {
+    const t = ev.timeStamp || performance.now();
+    ink.sm = screenToCanvas(ink.fx.filter(ev.clientX, t), ink.fy.filter(ev.clientY, t));
+  } else ink.sm = raw;
   ink.raw = raw; ink.info = info;
   emitCurve(ink.sm, info);
 }
@@ -1413,7 +1478,7 @@ function beginStroke(e) {
   }
   if (!b.erase && b.eng !== 'smudge' && b.eng !== 'waterbrush') pushColorHistory(state.color);
   strokePointerId = e.pointerId;
-  strokeBackup = drawCtx.getImageData(0, 0, state.canvasW, state.canvasH);
+  strokeBackup = snapshotLayer();
   try { inputSurface.setPointerCapture(e.pointerId); } catch (_) {}
   lastPt = pt;
   hideBrushCursor();
@@ -1424,7 +1489,10 @@ function cancelStroke() {
   if (strokePointerId === null) return;
   clearPrediction();
   brushCancelStroke();
-  if (strokeBackup) drawCtx.putImageData(strokeBackup, 0, 0);
+  if (strokeBackup) {
+    drawCtx.save(); drawCtx.globalCompositeOperation = 'copy';
+    drawCtx.drawImage(strokeBackup, 0, 0); drawCtx.restore();
+  }
   strokePointerId = null; strokeBackup = null; lastPt = null;
 }
 
@@ -1434,6 +1502,7 @@ function finishStroke() {
   inputEnd();
   const bounds = brushStrokeBounds();
   brushEndStroke();
+  applyDensityCap(activeLayer(), strokeBackup, bounds);
   applyAlphaLock(activeLayer(), strokeBackup, bounds);
   if (strokeBackup) recordChange(strokeBackup, bounds);
   strokePointerId = null; strokeBackup = null; lastPt = null;
@@ -2003,7 +2072,7 @@ function commitStyleResult(result, style, reapply) {
     L.ctx.drawImage(result, 0, 0);
     recordChange(before, null);
   } else {
-    if (state.layers.length >= LAYER_MAX) { showToast(`레이어가 가득 찼습니다(${LAYER_MAX}장). 레이어를 하나 지운 뒤 다시 시도하세요.`, 3500); return; }
+    if (state.layers.length >= layerMax()) { showToast(`레이어가 가득 찼습니다(${layerMax()}장). 레이어를 하나 지운 뒤 다시 시도하세요.`, 3500); return; }
     L = makeLayer(`🎨 ${style.name}`);
     L.isStyle = true;
     L.ctx.drawImage(result, 0, 0);
@@ -2127,7 +2196,7 @@ function initStyleOptions() {
 /* =========================================================================
    14-1. 설정 저장 · 펜 설정 패널
    ========================================================================= */
-const PEN_DEFAULTS = { sensitivity: 50, stabilize: 25, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true };
+const PEN_DEFAULTS = { sensitivity: 50, stabilize: 15, minWidth: 8, resolution: 2400, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true, graphite: true, leadWear: true, layerMix: true };
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem('aas-settings') || '{}');
@@ -2170,9 +2239,35 @@ function syncPenPanel() {
   const p = state.pen;
   $('penSens').value = p.sensitivity; $('penSensVal').textContent = p.sensitivity;
   $('penStab').value = p.stabilize; $('penStabVal').textContent = p.stabilize;
+  $('penMin').value = p.minWidth ?? 8; $('penMinVal').textContent = `${p.minWidth ?? 8}%`;
+  document.querySelectorAll('#penResSeg button').forEach(b => b.classList.toggle('on', Number(b.dataset.r) === p.resolution));
+  $('penResInfo').textContent = `지금 ${state.canvasW}×${state.canvasH} · 레이어 최대 ${layerMax()}장`;
   $('penTilt').checked = p.tilt; $('penTaper').checked = p.taper; $('penAuto').checked = p.autoPencil;
   $('penGestures').checked = p.gestures; $('penCursor').checked = p.cursor;
+  $('penGraphite').checked = p.graphite !== false; $('penWear').checked = p.leadWear !== false; $('penLayerMix').checked = p.layerMix !== false;
   drawPenCurve();
+}
+
+async function changeResolution(res) {
+  if (res === state.pen.resolution) return;
+  // 그린 것이 있는지: 레이어를 작게 줄여 그려 보고 칠해진 픽셀이 있는지 확인
+  const probe = document.createElement('canvas'); probe.width = 96; probe.height = 72;
+  const pctx = probe.getContext('2d', { willReadFrequently: true });
+  state.layers.forEach(L => pctx.drawImage(L.canvas, 0, 0, 96, 72));
+  const pd = pctx.getImageData(0, 0, 96, 72).data;
+  let hasDrawing = false;
+  for (let i = 3; i < pd.length; i += 4) if (pd[i] > 0) { hasDrawing = true; break; }
+  if (res > state.pen.resolution && state.layers.length > (res >= 3200 ? 4 : res >= 2400 ? 6 : 8)) {
+    showToast(`최고 해상도에서는 레이어를 ${res >= 3200 ? 4 : 6}장까지 쓸 수 있습니다. 레이어를 줄인 뒤 바꿔 주세요.`, 3500); return;
+  }
+  if (hasDrawing && !(await askConfirm('캔버스 해상도 바꾸기', `${res}px로 다시 엽니다. 지금 그린 선은 새 해상도로 옮겨지며(늘리면 살짝 부드러워짐), 실행 취소 기록과 화풍 결과는 초기화됩니다.`, '바꾸기'))) { syncPenPanel(); return; }
+  const saved = serializeLayers();
+  state.pen.resolution = res; saveSettings();
+  if (state.sourceImage) loadSourceCanvas(state.sourceImage, true);
+  await restoreLayers(saved);
+  resetUndo();
+  syncPenPanel();
+  showToast(`캔버스 해상도를 ${state.canvasW}×${state.canvasH}로 바꿨습니다.`);
 }
 
 function initPenPanel() {
@@ -2184,8 +2279,10 @@ function initPenPanel() {
   $('closePenPanel').onclick = () => $('penPanel').classList.add('hidden');
   $('penSens').oninput = (e) => { state.pen.sensitivity = Number(e.target.value); $('penSensVal').textContent = e.target.value; drawPenCurve(); saveSettings(); renderToolbox(); };
   $('penStab').oninput = (e) => { state.pen.stabilize = Number(e.target.value); $('penStabVal').textContent = e.target.value; saveSettings(); };
-  [['penTilt', 'tilt'], ['penTaper', 'taper'], ['penAuto', 'autoPencil'], ['penGestures', 'gestures'], ['penCursor', 'cursor']].forEach(([id, key]) => {
-    $(id).onchange = (e) => { state.pen[key] = e.target.checked; saveSettings(); if (key === 'cursor' && !e.target.checked) hideBrushCursor(); };
+  $('penMin').oninput = (e) => { state.pen.minWidth = Number(e.target.value); $('penMinVal').textContent = `${e.target.value}%`; saveSettings(); };
+  document.querySelectorAll('#penResSeg button').forEach(b => { b.onclick = () => changeResolution(Number(b.dataset.r)); });
+  [['penTilt', 'tilt'], ['penTaper', 'taper'], ['penAuto', 'autoPencil'], ['penGestures', 'gestures'], ['penCursor', 'cursor'], ['penGraphite', 'graphite'], ['penWear', 'leadWear'], ['penLayerMix', 'layerMix']].forEach(([id, key]) => {
+    $(id).onchange = (e) => { state.pen[key] = e.target.checked; saveSettings(); if (key === 'graphite' || key === 'leadWear') renderToolbox(); if (key === 'cursor' && !e.target.checked) hideBrushCursor(); };
   });
   $('penReset').onclick = () => { Object.assign(state.pen, PEN_DEFAULTS); saveSettings(); syncPenPanel(); showToast('펜 설정을 기본값으로 되돌렸습니다.'); };
 
@@ -2417,7 +2514,12 @@ $('btnRestoreOriginal').onclick = () => {
 
 $('closeToolbox').onclick = closeToolbox;
 
-$('brushSize').oninput = (e) => { state.toolSizes[state.tool] = Number(e.target.value); $('brushSizeVal').textContent = e.target.value; };
+// 굵기 슬라이더는 0~1000 → 0.3~100 지수 눈금: 가는 쪽을 넓게 써서 0.3·0.5·1px도 고르기 쉽게
+const SIZE_MIN = 0.3, SIZE_MAX = 100;
+function sliderToSize(v) { return Math.round(SIZE_MIN * Math.pow(SIZE_MAX / SIZE_MIN, v / 1000) * 10) / 10; }
+function sizeToSlider(s) { return Math.round(1000 * Math.log(Math.max(SIZE_MIN, s) / SIZE_MIN) / Math.log(SIZE_MAX / SIZE_MIN)); }
+function fmtSize(s) { return s < 10 ? s.toFixed(1) : String(Math.round(s)); }
+$('brushSize').oninput = (e) => { const sz = sliderToSize(Number(e.target.value)); state.toolSizes[state.tool] = sz; $('brushSizeVal').textContent = fmtSize(sz); };
 $('brushSize').onchange = () => saveSettings();
 $('brushOpacity').oninput = (e) => { state.brushOpacity = Number(e.target.value) / 100; state.toolOpacity[state.tool] = state.brushOpacity; };
 $('brushOpacity').onchange = () => saveSettings();
