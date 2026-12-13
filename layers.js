@@ -14,7 +14,17 @@ function makeLayer(name) {
   const c = document.createElement('canvas');
   c.width = state.canvasW; c.height = state.canvasH;
   c.className = 'absolute inset-0 w-full h-full block pointer-events-none';
-  return { id: `L${layerSeq++}`, name: name || `레이어 ${layerSeq - 1}`, canvas: c, ctx: ctx2d(c, false) /* GPU 캔버스: 붓질이 빠름 */, visible: true, opacity: 1, blend: 'normal', alphaLock: false };
+  return { id: `L${layerSeq++}`, name: name || `레이어 ${layerSeq - 1}`, canvas: c, ctx: ctx2d(c, false) /* GPU 캔버스: 붓질이 빠름 */, visible: true, opacity: 1, blend: 'normal', alphaLock: false, smap: makeSmudgeMap() };
+}
+/* 번짐 지도: 그림의 각 자리가 손가락으로 얼마나 잘 번지는지(0~1)를 1/4 크기로 기억.
+   연필·목탄 자리는 잘 번지고, 마른 잉크·마커 자리는 거의 안 번짐. 빈 자리는 0,
+   불러온 그림·AI 화풍처럼 재료를 모르는 레이어는 중간(0.5) */
+const SMAP_SCALE = 4;
+function makeSmudgeMap(fill = 0) {
+  const m = document.createElement('canvas');
+  m.width = Math.max(1, Math.ceil(state.canvasW / SMAP_SCALE)); m.height = Math.max(1, Math.ceil(state.canvasH / SMAP_SCALE));
+  if (fill > 0) { const x = m.getContext('2d'); x.fillStyle = `rgba(0,0,0,${fill})`; x.fillRect(0, 0, m.width, m.height); }
+  return m;
 }
 function activeLayer() { return state.layers[state.activeLayer]; }
 function applyLayerStyle(L) {
@@ -159,7 +169,7 @@ function applyStruct(it, dir) {
 function addLayer(dupFrom) {
   if (state.layers.length >= layerMax()) { showToast(`레이어는 ${layerMax()}개까지 만들 수 있습니다 (iPad 메모리 보호)`); return; }
   const L = makeLayer(dupFrom ? `${dupFrom.name} 복사` : null);
-  if (dupFrom) { L.ctx.drawImage(dupFrom.canvas, 0, 0); L.opacity = dupFrom.opacity; L.blend = dupFrom.blend; }
+  if (dupFrom) { L.ctx.drawImage(dupFrom.canvas, 0, 0); L.opacity = dupFrom.opacity; L.blend = dupFrom.blend; if (dupFrom.smap) { const x = L.smap.getContext('2d'); x.globalCompositeOperation = 'copy'; x.drawImage(dupFrom.smap, 0, 0); } }
   const idx = state.activeLayer + 1;
   insertLayerAt(L, idx);
   pushStructUndo({ kind: 'add', layer: L, index: idx });
@@ -187,6 +197,17 @@ function mergeDown() {
   below.ctx.globalCompositeOperation = top.blend === 'normal' ? 'source-over' : top.blend;
   below.ctx.drawImage(top.canvas, 0, 0);
   below.ctx.restore();
+  // 번짐 지도도 위 레이어 그림이 있는 자리는 위 레이어 값으로
+  if (top.smap && below.smap && top.visible) {
+    const W = top.smap.width, H = top.smap.height;
+    const m = document.createElement('canvas'); m.width = W; m.height = H;
+    const mx = m.getContext('2d'); mx.drawImage(top.canvas, 0, 0, W, H); // 위 그림의 모양(알파)
+    const bx = below.smap.getContext('2d');
+    bx.save(); bx.globalCompositeOperation = 'destination-out'; bx.drawImage(m, 0, 0); bx.restore();
+    const t = document.createElement('canvas'); t.width = W; t.height = H;
+    const tx = t.getContext('2d'); tx.drawImage(top.smap, 0, 0); tx.globalCompositeOperation = 'destination-in'; tx.drawImage(m, 0, 0);
+    bx.drawImage(t, 0, 0);
+  }
   const belowAfter = below.ctx.getImageData(0, 0, state.canvasW, state.canvasH);
   removeLayerAt(i); setActiveLayer(i - 1);
   pushStructUndo({ kind: 'merge', top, below, index: i, belowBefore, belowAfter });
@@ -204,7 +225,7 @@ let renamingLayer = null;
 
 /* 저장·불러오기용 */
 function serializeLayers() {
-  return state.layers.map(L => ({ name: L.name, visible: L.visible, opacity: L.opacity, blend: L.blend, alphaLock: L.alphaLock, isStyle: !!L.isStyle, data: L.canvas.toDataURL('image/png') }));
+  return state.layers.map(L => ({ name: L.name, visible: L.visible, opacity: L.opacity, blend: L.blend, alphaLock: L.alphaLock, isStyle: !!L.isStyle, data: L.canvas.toDataURL('image/png'), smap: L.smap ? L.smap.toDataURL('image/png') : null }));
 }
 async function restoreLayers(list) {
   layerSeq = 1;
@@ -213,6 +234,9 @@ async function restoreLayers(list) {
     const L = makeLayer(it.name);
     Object.assign(L, { visible: it.visible !== false, opacity: it.opacity ?? 1, blend: it.blend || 'normal', alphaLock: !!it.alphaLock, isStyle: !!it.isStyle });
     if (it.data) { const img = await loadImage(it.data); L.ctx.drawImage(img, 0, 0, state.canvasW, state.canvasH); }
+    // 번짐 지도: 저장돼 있으면 그대로, 옛 작품이면 '중간'으로
+    if (it.smap) { const m = await loadImage(it.smap); L.smap.getContext('2d').drawImage(m, 0, 0, L.smap.width, L.smap.height); }
+    else if (it.data) L.smap = makeSmudgeMap(0.5);
     state.layers.push(L);
   }
   if (!state.layers.length) state.layers.push(makeLayer('레이어 1'));

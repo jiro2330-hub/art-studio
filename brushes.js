@@ -5,6 +5,22 @@
 'use strict';
 
 /* 도구 종류 (도구함 윗줄 버튼) */
+// 도구 종류 선 아이콘 (이모지 대신 — 기기마다 모양이 달라지지 않게)
+const CAT_ICONS = {
+  pencil: '<path d="M4 20l1.2-4.6L15.8 4.8a2.2 2.2 0 0 1 3.1 3.1L8.3 18.5 4 20z"/><path d="M14 6.6l3.1 3.1"/><path d="M5.2 15.4l3.1 3.1"/>',
+  cpencil: '<path d="M4 20l1.2-4.6L15.8 4.8a2.2 2.2 0 0 1 3.1 3.1L8.3 18.5 4 20z"/><path d="M4 20l1.2-4.6 3.1 3.1z" fill="currentColor"/><path d="M14 6.6l3.1 3.1"/>',
+  pastel: '<rect x="8.5" y="2.5" width="7" height="14" rx="2" transform="rotate(30 12 9.5)"/><path d="M4 20.5c3-1 6-1 9 0s5 1 7 0"/>',
+  pen: '<path d="M12 2.5l5.5 8.5L12 21.5 6.5 11 12 2.5z"/><path d="M12 11v4.5"/><circle cx="12" cy="10" r="1.2" fill="currentColor"/>',
+  marker: '<path d="M14.5 3.5l6 6-9 9-4.5 1.5-3-3 1.5-4.5 9-9z"/><path d="M5 16.5l2.5 2.5"/><path d="M12 6l6 6"/>',
+  water: '<path d="M12 3c3.2 4.2 6 7.2 6 11a6 6 0 0 1-12 0c0-3.8 2.8-6.8 6-11z"/><path d="M9 14.5a3 3 0 0 0 3 3"/>',
+  oil: '<path d="M19.5 3.5l-7 8"/><path d="M12.5 11.5l1.5 1.5-3 3-1.5-1.5z"/><path d="M9.5 14.5c-2 0-4.5 1.5-5 5.5 4-.5 5.5-3 5.5-5"/>',
+  acrylic: '<path d="M12 3a9 9 0 1 0 0 18c1.4 0 1.9-.9 1.9-1.8 0-1-.9-1.4-.9-2.4 0-.9.8-1.5 1.8-1.5h2a4.2 4.2 0 0 0 4.2-4.2C21 6.7 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10" cy="7" r="1.2" fill="currentColor"/><circle cx="14.5" cy="7" r="1.2" fill="currentColor"/>',
+  ink: '<path d="M12 2.5v8"/><path d="M9.3 10.5h5.4l-.6 4.5-2.1 6.5-2.1-6.5z"/><path d="M5 21.5h3"/>',
+  nature: '<path d="M5 19.5C5 10.5 10.5 4.5 20 4.5c0 9.5-6 15-15 15z"/><path d="M5 19.5l9-9"/>',
+  special: '<path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/><path d="M18.5 14.5v5M16 17h5"/>',
+  erase: '<path d="M8.5 20.5L3.5 15.5a1.5 1.5 0 0 1 0-2.1l9.9-9.9a1.5 1.5 0 0 1 2.1 0l5 5a1.5 1.5 0 0 1 0 2.1L11 20.5z"/><path d="M9 9.9l5.1 5.1"/><path d="M11 20.5h9.5"/>'
+};
+function catIcon(id, cls = '') { return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${CAT_ICONS[id] || ''}</svg>`; }
 const TOOL_CATS = [
   { id: 'pencil', name: '연필', icon: '✏️' },
   { id: 'cpencil', name: '색연필', icon: '🖍️' },
@@ -245,16 +261,20 @@ function getToothPattern(ctx, color, kind, shift = 0) {
    ========================================================================= */
 const strokeCanvas = document.getElementById('strokeCanvas');
 // 붓이 그리는 대상 (도구함 견본을 그릴 때는 임시 캔버스로 바꿔 끼운다)
-const T = { draw: null, drawCanvas: null, glaze: null, glazeCanvas: null, w: 0, h: 0, preview: false };
+const T = { draw: null, drawCanvas: null, glaze: null, glazeCanvas: null, w: 0, h: 0, preview: false, smap: null };
 function useRealTarget() {
   T.draw = drawCtx; T.drawCanvas = drawCanvas;
+  T.smap = typeof activeLayer === 'function' && activeLayer() ? activeLayer().smap : null;
   T.glaze = ctx2d(strokeCanvas); T.glazeCanvas = strokeCanvas;
   T.w = state.canvasW; T.h = state.canvasH; T.preview = false;
 }
 const stroke = { active: false, brush: null, last: null, carry: 0, width: 0, load: 1, paint: null, angle: 0, t: 0 };
 
-function brushDef() { return BRUSH_MAP[state.tool] || BRUSH_MAP.pencil_hb; }
-function baseSize() { return state.toolSizes[state.tool] ?? brushDef().size; }
+// 손가락 문지르기처럼 지금 고른 도구와 상관없이 잠깐 쓰는 도구
+let brushOverride = null;
+const FINGER_BRUSH = { id: '__finger', cat: 'special', eng: 'finger', name: '손가락 문지르기', icon: '', size: 20, alpha: 1, o: {} };
+function brushDef() { return brushOverride || BRUSH_MAP[state.tool] || BRUSH_MAP.pencil_hb; }
+function baseSize() { return brushOverride ? brushOverride.size : (state.toolSizes[state.tool] ?? brushDef().size); }
 // 실제 그리는 굵기: 캔버스가 클수록 같은 비율로 커지게 (1000px 기준)
 function brushSize() {
   const scale = T.preview ? 1 : Math.max(0.6, Math.max(T.w, T.h) / 1000);
@@ -280,7 +300,7 @@ function brushBeginStroke(pt, info) {
   stroke.load = 1; stroke.t = 0; stroke.angle = 0;
   stroke.width = brushSize() * (0.4 + normPressure(info));
   stroke.paint = hexToRgb(inkColor(b));
-  stroke.bristles = null; stroke.smudgeBuf = null; stroke.travel = 0; stroke.tiles = null; stroke.wearAdd = 0;
+  stroke.bristles = null; stroke.smudgeBuf = null; stroke.fbuf = null; stroke.travel = 0; stroke.tiles = null; stroke.wearAdd = 0;
   stroke.bbox = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y };
   if (b.layer === 'glaze') {
     T.glazeCanvas.width = T.w; T.glazeCanvas.height = T.h;
@@ -333,7 +353,7 @@ function clearGlaze() {
 
 /* p1 → p2 구간을 일정 간격의 도장(stamp)으로 채운다 */
 const TAPER = { line: 1.2, nib: 1, pencil: 0.6, bristle: 0.8, watercolor: 0.6 };
-const SPACING = { spatter: 0.9, salt: 0.45, tube: 0.08, roller: 0.06, glitter: 0.5, glow: 0.15, blur: 0.25, tint: 0.2, tone: 0.25, airbrush: 0.12, spray: 0.35, watercolor: 0.12, bristle: 0.18, knife: 0.15, smudge: 0.15, waterbrush: 0.12, marker: 0.15, eraser: 0.2, drybrush: 0.14, sponge: 0.55, crayon: 0.22, pencil: 0.25 };
+const SPACING = { finger: 0.12, spatter: 0.9, salt: 0.45, tube: 0.08, roller: 0.06, glitter: 0.5, glow: 0.15, blur: 0.25, tint: 0.2, tone: 0.25, airbrush: 0.12, spray: 0.35, watercolor: 0.12, bristle: 0.18, knife: 0.15, smudge: 0.15, waterbrush: 0.12, marker: 0.15, eraser: 0.2, drybrush: 0.14, sponge: 0.55, crayon: 0.22, pencil: 0.25 };
 function stampAlong(p1, p2, info, first) {
   const b = stroke.brush;
   const ctx = targetCtx(b);
@@ -797,6 +817,10 @@ function stamp(ctx, b, p, pr, info, size, prev) {
       drawNatureShape(ctx, b, p, pr, size, color, op);
       break;
     }
+    case 'finger': {
+      fingerStamp(ctx, p, size, pr);
+      break;
+    }
     case 'eraser': {
       const r = size * (o.soft ? (0.5 + pr * 0.5) : 1) / 2 * 1.6;
       ctx.save();
@@ -866,6 +890,122 @@ function drawPencilLine(ctx, b, p1, p2, pr, info, size, first) {
   ctx.restore();
 }
 
+
+
+/* ---- 손가락 문지르기 ----
+   실제 손가락처럼: ① 닿은 자리의 '번지는' 재료(연필·목탄·파스텔·젖은 유화)를 묻혀
+   ② 끌고 가며 조금씩 내려놓고 ③ 묻은 색은 멀어질수록 줄어듦. 마른 잉크·마커는 거의 묻어나지 않음.
+   모두 GPU 캔버스 합성으로만 처리해 iPad에서도 가볍게 */
+const fingerTmp = { cur: null, mk: null, tmp: null };
+function fcv(name, S) {
+  let c = fingerTmp[name];
+  if (!c) c = fingerTmp[name] = document.createElement('canvas');
+  if (c.width !== S || c.height !== S) { c.width = S; c.height = S; }
+  return c;
+}
+function fingerStamp(ctx, p, size, pr) {
+  const r = Math.max(3, size / 2), S = Math.max(4, Math.ceil(r * 2));
+  const x0 = p.x - r, y0 = p.y - r;
+  const strength = (state.pen.smudgeStrength ?? 60) / 100;
+  // 1) 지금 자리의 그림과 번짐 정도
+  const cur = fcv('cur', S), cx = cur.getContext('2d');
+  cx.globalCompositeOperation = 'copy'; cx.drawImage(T.drawCanvas, x0, y0, S, S, 0, 0, S, S);
+  const mk = fcv('mk', S), mx = mk.getContext('2d');
+  mx.globalCompositeOperation = 'copy';
+  if (T.smap && !T.preview) mx.drawImage(T.smap, x0 / SMAP_SCALE, y0 / SMAP_SCALE, S / SMAP_SCALE, S / SMAP_SCALE, 0, 0, S, S);
+  else { mx.fillStyle = '#000'; mx.fillRect(0, 0, S, S); }
+  // 손가락 끝 모양: 가운데가 진하고 가장자리가 부드러움, 움직이는 방향으로 약간 길쭉
+  mx.globalCompositeOperation = 'destination-in';
+  mx.save(); mx.translate(S / 2, S / 2); mx.rotate(stroke.angle); mx.scale(1, 0.82);
+  const g = mx.createRadialGradient(0, 0, 0, 0, 0, r);
+  g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(0.55, 'rgba(0,0,0,0.75)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  mx.fillStyle = g; mx.beginPath(); mx.arc(0, 0, r, 0, Math.PI * 2); mx.fill(); mx.restore();
+  // pick = 번지는 재료만 골라 낸 지금 자리 그림
+  cx.globalCompositeOperation = 'destination-in'; cx.drawImage(mk, 0, 0);
+  if (!stroke.fbuf) {
+    const b = document.createElement('canvas'); b.width = b.height = S;
+    b.getContext('2d').drawImage(cur, 0, 0);
+    stroke.fbuf = b; stroke.fload = 1;
+    return;
+  }
+  const buf = stroke.fbuf;
+  if (buf.width !== S) { const nb = document.createElement('canvas'); nb.width = nb.height = S; nb.getContext('2d').drawImage(buf, 0, 0, S, S); stroke.fbuf = nb; }
+  const B = stroke.fbuf, bx = B.getContext('2d');
+  const a = Math.min(0.9, strength * (0.55 + 0.45 * stroke.fload));
+  // 2) 손가락이 지나간 자리에서 번지는 재료를 조금 떼어 내고(손가락에 묻음)
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = a * 0.45;
+  ctx.drawImage(mk, x0, y0);
+  // 3) 손가락에 묻어 있던 색을 내려놓음
+  const tmp = fcv('tmp', S), tx = tmp.getContext('2d');
+  tx.globalCompositeOperation = 'copy'; tx.drawImage(B, 0, 0);
+  tx.globalCompositeOperation = 'destination-in';
+  tx.save(); tx.translate(S / 2, S / 2); tx.rotate(stroke.angle); tx.scale(1, 0.82);
+  const g2 = tx.createRadialGradient(0, 0, 0, 0, 0, r);
+  g2.addColorStop(0, 'rgba(0,0,0,1)'); g2.addColorStop(0.6, 'rgba(0,0,0,0.7)'); g2.addColorStop(1, 'rgba(0,0,0,0)');
+  tx.fillStyle = g2; tx.beginPath(); tx.arc(0, 0, r, 0, Math.PI * 2); tx.fill(); tx.restore();
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = a;
+  ctx.drawImage(tmp, x0, y0);
+  ctx.restore();
+  // 4) 손가락에 묻은 색 갱신: 지금 자리 색을 조금 더 묻히고, 전체는 조금씩 줄어듦(물감이 닳음)
+  bx.save();
+  // 세게 문지를수록 묻은 색을 오래 들고 가서 길게 끌림
+  const k = 0.35 - strength * 0.25;
+  bx.globalCompositeOperation = 'destination-out'; bx.globalAlpha = k; bx.fillRect(0, 0, S, S);
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = k; bx.drawImage(cur, 0, 0);
+  bx.globalCompositeOperation = 'destination-out'; bx.globalAlpha = 0.012; bx.fillRect(0, 0, S, S);
+  bx.restore();
+  stroke.fload = Math.max(0.2, stroke.fload * 0.994);
+}
+
+/* 재료별 번짐 정도 (0 = 안 번짐, 1 = 아주 잘 번짐) */
+const SMEAR_BY_ID = {
+  charcoal: 1, conte: 0.95, pastel: 1, oil_pastel: 0.7, crayon: 0.55, wax_crayon: 0.35, chalk: 0.95,
+  colored_pencil: 0.3, wc_pencil: 0.5, pastel_pencil: 0.8, mech_pencil: 0.7,
+  acrylic: 0.25, acrylic_flat: 0.25, gouache: 0.45, knife: 0.85, impasto: 0.8, paint_tube: 0.9, roller: 0.75
+};
+const SMEAR_BY_ENG = { pencil: 0.85, crayon: 0.5, line: 0.04, nib: 0.04, marker: 0.08, watercolor: 0.18, drybrush: 0.3, bristle: 0.85, airbrush: 0.5, spray: 0.3, sponge: 0.3, scatter: 0.15, glitter: 0.05, glow: 0.4, tone: 0, spatter: 0.15, fill: 0.3, tube: 0.9, roller: 0.75 };
+function smearFactor(b) {
+  if (b.o && typeof b.o.smear === 'number') return b.o.smear;
+  if (b.id in SMEAR_BY_ID) return SMEAR_BY_ID[b.id];
+  return SMEAR_BY_ENG[b.eng] ?? 0.5;
+}
+// 획이 끝나면 이번 획이 바꾼 자리의 번짐 정도를 그 재료 값으로 기록
+const NO_SMEAR_UPDATE = new Set(['smudge', 'waterbrush', 'blur', 'tint', 'salt', 'eraser']);
+function updateSmudgeMap(L, before, bounds) {
+  const b = stroke.brush;
+  if (!L || !L.smap || !before || !b || b.erase || NO_SMEAR_UPDATE.has(b.eng)) return;
+  const W = state.canvasW, H = state.canvasH, k = SMAP_SCALE;
+  const r = bounds || { x: 0, y: 0, w: W, h: H };
+  const x = Math.max(0, Math.floor(r.x / k)), y = Math.max(0, Math.floor(r.y / k));
+  const w = Math.min(L.smap.width, Math.ceil((r.x + r.w) / k)) - x, h = Math.min(L.smap.height, Math.ceil((r.y + r.h) / k)) - y;
+  if (w <= 0 || h <= 0) return;
+  const A = document.createElement('canvas'); A.width = w; A.height = h;
+  const Bc = document.createElement('canvas'); Bc.width = w; Bc.height = h;
+  const ax = A.getContext('2d', { willReadFrequently: true }), bx = Bc.getContext('2d', { willReadFrequently: true });
+  ax.drawImage(L.canvas, x * k, y * k, w * k, h * k, 0, 0, w, h);
+  bx.drawImage(before, x * k, y * k, w * k, h * k, 0, 0, w, h);
+  const da = ax.getImageData(0, 0, w, h).data, db = bx.getImageData(0, 0, w, h).data;
+  // 손가락으로 끌어다 놓은 가루는 빈 종이 위에서도 계속 번지게(전에 비어 있던 자리만)
+  const finger = b.eng === 'finger';
+  const f = Math.round((finger ? 0.85 : smearFactor(b)) * 255);
+  const sx = L.smap.getContext('2d', { willReadFrequently: true });
+  const cur = sx.getImageData(x, y, w, h), dc = cur.data;
+  let changed = false;
+  for (let i = 0; i < da.length; i += 4) {
+    const d = Math.abs(da[i + 3] - db[i + 3]) + (Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2])) * da[i + 3] / 765;
+    if (finger) {
+      if (da[i + 3] > db[i + 3] + 6 && db[i + 3] < 40 && dc[i + 3] < f) { dc[i + 3] = f; changed = true; }
+      continue;
+    }
+    if (d > 10) {
+      // 덮은 정도만큼 새 재료 값으로 (살짝 덮으면 아래 재료 성질이 남음)
+      const t = Math.min(1, d / 120);
+      dc[i + 3] = Math.round(dc[i + 3] + (f - dc[i + 3]) * t); changed = true;
+    }
+  }
+  if (changed) sx.putImageData(cur, x, y);
+}
 
 /* ---- 새 도구 도우미 ---- */
 // 고른 색 주변으로 색상(°)·밝기를 조금 흔든 색 (풀·잎·반짝이가 한 색으로 뭉개지지 않게)
@@ -1174,9 +1314,8 @@ function renderCategoryBar() {
     const last = BRUSH_MAP[state.catLast[c.id]] || BRUSHES.find(x => x.cat === c.id);
     const on = c.id === curCat;
     const btn = document.createElement('button');
-    btn.className = `shrink-0 flex flex-col items-center justify-center px-1.5 py-1 rounded-xl min-w-[4rem] transition border ${on ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white/70 text-gray-800 border-black/5 hover:bg-white'} ${openCat === c.id ? 'ring-2 ring-blue-300' : ''}`;
-    btn.innerHTML = `<span class="text-[13px] leading-none">${c.icon} <b class="text-[11px] align-middle">${c.name}</b></span>
-      <span class="text-[10px] leading-tight mt-0.5 truncate max-w-[5.2rem] ${on ? 'text-blue-100' : 'text-gray-500'}">${escapeHtml(last.name.replace(/ \(.+\)$/, ''))} ▾</span>`;
+    btn.className = `cat-btn ${on ? 'on' : ''} ${openCat === c.id ? 'open' : ''}`;
+    btn.innerHTML = `${catIcon(c.id)}<span class="cat-name">${c.name}</span><span class="cat-last">${escapeHtml(last.name.replace(/ \(.+\)$/, ''))}</span>`;
     btn.title = `${c.name} — 누르면 종류별 도구 창`;
     btn.onclick = () => openCategory(c.id);
     wrap.appendChild(btn);
@@ -1204,7 +1343,7 @@ function renderToolbox() {
   const panel = $('toolboxPanel');
   if (panel.classList.contains('hidden')) return;
   const cat = TOOL_CATS.find(c => c.id === state.openCat) || TOOL_CATS[0];
-  $('toolboxTitle').textContent = `${cat.icon} ${cat.name}`;
+  $('toolboxTitle').innerHTML = `<span class="inline-flex items-center gap-1.5">${catIcon(cat.id, 'w-5 h-5')}${cat.name}</span>`;
   if ($('toolboxSub')) $('toolboxSub').textContent = cat.id === 'pencil' && state.pen.graphite !== false ? '견본은 연필 등급별 흑연색으로 그려집니다' : '견본은 지금 고른 색으로 그려집니다';
   const body = $('toolboxBody');
   body.innerHTML = '';
@@ -1215,7 +1354,7 @@ function renderToolbox() {
   [...mine, ...base].forEach(b => {
     const on = b.id === state.tool;
     const btn = document.createElement('button');
-    btn.className = `relative rounded-xl p-1.5 text-left border-2 transition bg-white ${on ? 'border-blue-600' : 'border-transparent hover:border-gray-200'}`;
+    btn.className = `tool-card relative p-1.5 text-left border-2 ${on ? 'on' : 'border-transparent'}`;
     const prev = document.createElement('canvas');
     prev.width = 220; prev.height = 64;
     prev.className = 'w-full rounded-md bg-[#fbfaf7] block';
@@ -1223,7 +1362,7 @@ function renderToolbox() {
     btn.appendChild(prev);
     const label = document.createElement('div');
     label.className = 'text-[11px] font-semibold text-gray-800 mt-1 truncate';
-    label.textContent = `${b.icon} ${b.name}`;
+    label.textContent = b.name;
     btn.appendChild(label);
     if (b.hint) {
       const hint = document.createElement('div');

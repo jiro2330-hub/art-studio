@@ -1361,12 +1361,15 @@ function penAngles(ev) {
   return { alt, az: typeof az === 'number' ? az : 0 };
 }
 // 감도 0~100 → 감마 2.0(세게 눌러야 진함) ~ 0.5(살짝만 눌러도 진함)
-function pressureCurve(p) {
-  const gamma = Math.pow(2, (50 - state.pen.sensitivity) / 50);
+// 도구마다 알맞은 필압 반응: 연필·파스텔은 살짝만 눌러도 잘 묻고(부드럽게), 펜·먹은 확실히 눌러야 굵어짐(단단하게)
+const CAT_PRESSURE = { pencil: 0.85, cpencil: 0.9, pastel: 0.8, pen: 1.25, marker: 1.1, water: 0.9, oil: 1, acrylic: 1, ink: 1.2, nature: 1, special: 1, erase: 1 };
+function pressureCurve(p, catId) {
+  let gamma = Math.pow(2, (50 - state.pen.sensitivity) / 50);
+  if (state.pen.toolCurves !== false) gamma *= CAT_PRESSURE[catId || (typeof catOf === 'function' ? catOf(state.tool) : '')] || 1;
   return Math.pow(Math.min(1, Math.max(0, p)), gamma);
 }
 
-const ink = { sm: null, raw: null, ctrl: null, prevMid: null, ps: 0.5, info: null, lastT: 0, lastRaw: null, speed: 0, fx: null, fy: null, fp: null };
+const ink = { sm: null, raw: null, ctrl: null, prevMid: null, ps: 0.5, info: null, lastT: 0, lastRaw: null, speed: 0, fx: null, fy: null, fp: null, q: [], started: true, hookLen: 6, emitted: [], path: [], isPen: false, snapped: null };
 
 /* One Euro 필터 (Casiez 외, CHI 2012): 천천히 움직일 땐 손떨림을 강하게 걸러 세밀한 선을 깨끗하게,
    빠르게 움직일 땐 거의 거르지 않아 선이 펜을 늦게 따라오지 않음. 그림 앱·VR 입력에서 널리 쓰는 방식 */
@@ -1436,13 +1439,59 @@ function emitCurve(p, info) {
   }
   ink.prevMid = b; ink.ctrl = p;
 }
+/* ---- 획 시작·끝 갈고리 정리 ----
+   펜을 대는 순간·떼는 순간 손목이 살짝 튀어 생기는 작은 갈고리를 걸러 냄.
+   점 2개(약 8ms)를 잠깐 들고 있다가 그리는데, 그 사이는 '예측 선'이 메워 주므로 늦어 보이지 않음 */
+const HOLD_PTS = 3;
+const HOOK_ANG = 45;
+function hookTrimOn() { return ink.isPen && state.pen.hookTrim !== false && !brushOverride; }
+function angBetween(ax, ay, bx, by) {
+  const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+  if (la < 1e-6 || lb < 1e-6) return 0;
+  return Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)))) * 180 / Math.PI;
+}
+function emitTracked(p, info) {
+  emitCurve(p, info);
+  ink.emitted.push(p); if (ink.emitted.length > 8) ink.emitted.shift();
+}
+// 시작 갈고리 판단이 끝나면 그때 획을 시작 (펜이 처음 닿은 점이 갈고리면 그 점도 버림)
+function startDeferred(cutIdx) {
+  const first = cutIdx >= 0 ? ink.q[cutIdx] : { p: ink.startPt, info: ink.startInfo };
+  if (cutIdx >= 0) ink.q.splice(0, cutIdx + 1);
+  ink.started = true;
+  ink.prevMid = first.p; ink.ctrl = null; ink.emitted = [first.p];
+  brushBeginStroke(first.p, first.info);
+}
+function queuePoint(p, info) {
+  if (!hookTrimOn()) { emitTracked(p, info); return; }
+  ink.q.push({ p, info });
+  if (!ink.started) {
+    const o = ink.startPt, last = ink.q[ink.q.length - 1].p;
+    if (Math.hypot(last.x - o.x, last.y - o.y) < ink.hookLen * 2.5 && ink.q.length < 12) return;
+    // 처음 갈고리 길이 안의 점 가운데, 펜이 닿은 곳에서 그 점까지의 방향이 이후 진행 방향과 크게 다르면 거기까지 버림
+    let cut = -1;
+    for (let i = 0; i < ink.q.length - 1; i++) {
+      const a = ink.q[i].p;
+      if (Math.hypot(a.x - o.x, a.y - o.y) > ink.hookLen) break;
+      if (angBetween(a.x - o.x, a.y - o.y, last.x - a.x, last.y - a.y) > HOOK_ANG) cut = i;
+    }
+    startDeferred(cut);
+  }
+  while (ink.q.length > HOLD_PTS) { const it = ink.q.shift(); emitTracked(it.p, it.info); }
+}
 function inputStart(ev) {
   makeFilters();
   const info = makeInfo(ev, true);
   const pt = info.raw;
   if (ink.fx) { const t = ev.timeStamp || performance.now(); ink.fx.filter(ev.clientX, t); ink.fy.filter(ev.clientY, t); }
   ink.sm = pt; ink.raw = pt; ink.ctrl = null; ink.prevMid = pt; ink.info = info;
-  brushBeginStroke(pt, info);
+  ink.isPen = ev.pointerType === 'pen'; ink.q = []; ink.emitted = [pt]; ink.startPt = pt; ink.started = !hookTrimOn();
+  ink.snapped = null; ink.path = [{ x: pt.x, y: pt.y, p: info.pressure }]; ink.travel = 0;
+  const rect = inputSurface.getBoundingClientRect();
+  ink.cssToCanvas = state.canvasW / rect.width;
+  ink.hookLen = 5 * ink.cssToCanvas;
+  ink.startInfo = info;
+  if (ink.started) brushBeginStroke(pt, info);
 }
 function inputMove(ev) {
   const info = makeInfo(ev, false);
@@ -1452,10 +1501,43 @@ function inputMove(ev) {
     const t = ev.timeStamp || performance.now();
     ink.sm = screenToCanvas(ink.fx.filter(ev.clientX, t), ink.fy.filter(ev.clientY, t));
   } else ink.sm = raw;
+  if (ink.raw) ink.travel += Math.hypot(raw.x - ink.raw.x, raw.y - ink.raw.y);
   ink.raw = raw; ink.info = info;
-  emitCurve(ink.sm, info);
+  if (ink.path.length < 4000) ink.path.push({ x: raw.x, y: raw.y, p: info.pressure });
+  if (ink.snapped) return; // 도형으로 바뀐 뒤에는 자유선을 그리지 않음
+  queuePoint(ink.sm, info);
 }
 function inputEnd() {
+  if (ink.snapped) return;
+  if (hookTrimOn()) {
+    if (!ink.started) {
+      // 짧게 콕 찍은 점: 갈고리 판단 없이 그대로
+      const q = ink.q.slice(); startDeferred(-1); q.forEach(it => emitTracked(it.p, it.info)); ink.q = [];
+    } else {
+      // 끝 갈고리: 남겨 둔 점들 가운데 앞의 진행 방향과 크게 꺾여 짧게 튄 꼬리를 버림
+      const em = ink.emitted, n = em.length;
+      const base = em[n - 1], prev = em[Math.max(0, n - 4)];
+      const pts = ink.q.map(it => it.p).concat([ink.raw]);
+      const end = ink.raw;
+      let keep = pts.length;
+      if (n >= 2) {
+        const mdx = base.x - prev.x, mdy = base.y - prev.y;
+        const cand = [base].concat(pts.slice(0, -1));
+        for (let i = 0; i < cand.length; i++) {
+          const c = cand[i];
+          if (Math.hypot(end.x - c.x, end.y - c.y) > ink.hookLen) continue;
+          if (angBetween(mdx, mdy, end.x - c.x, end.y - c.y) > HOOK_ANG) { keep = i; break; }
+        }
+      }
+      if (keep < pts.length) {
+        for (let i = 0; i < keep; i++) emitTracked(ink.q[i].p, ink.q[i].info);
+        ink.q = [];
+        if (ink.ctrl) brushMove(ink.ctrl, ink.info);
+        return;
+      }
+      while (ink.q.length) { const it = ink.q.shift(); emitTracked(it.p, it.info); }
+    }
+  }
   // 보정 때문에 뒤처진 끝부분을 실제 펜 위치까지 이어 줌
   if (ink.raw && ink.info) {
     emitCurve(ink.raw, ink.info);
@@ -1463,6 +1545,13 @@ function inputEnd() {
   }
 }
 
+// 그리는 동안 도구 막대를 흐리게 (펜을 떼고 잠시 뒤 다시 또렷하게)
+let drawingFadeTimer = null;
+function setDrawingUI(on) {
+  clearTimeout(drawingFadeTimer);
+  if (on) document.body.classList.add('is-drawing');
+  else drawingFadeTimer = setTimeout(() => document.body.classList.remove('is-drawing'), 380);
+}
 function beginStroke(e) {
   useRealTarget();
   const pt = getCanvasPoint(e);
@@ -1476,13 +1565,15 @@ function beginStroke(e) {
     }
     return;
   }
-  if (!b.erase && b.eng !== 'smudge' && b.eng !== 'waterbrush') pushColorHistory(state.color);
+  if (!b.erase && !['smudge', 'waterbrush', 'finger', 'blur', 'tint', 'salt'].includes(b.eng)) pushColorHistory(state.color);
+  setDrawingUI(true);
   strokePointerId = e.pointerId;
   strokeBackup = snapshotLayer();
   try { inputSurface.setPointerCapture(e.pointerId); } catch (_) {}
   lastPt = pt;
   hideBrushCursor();
   inputStart(e);
+  penHold.anchor = null; watchPenHold(e);
 }
 
 function cancelStroke() {
@@ -1494,18 +1585,151 @@ function cancelStroke() {
     drawCtx.drawImage(strokeBackup, 0, 0); drawCtx.restore();
   }
   strokePointerId = null; strokeBackup = null; lastPt = null;
+  brushOverride = null; clearPenHold();
+  setDrawingUI(false);
 }
 
 function finishStroke() {
   if (strokePointerId === null) return;
+  setDrawingUI(false);
   clearPrediction();
   inputEnd();
   const bounds = brushStrokeBounds();
   brushEndStroke();
   applyDensityCap(activeLayer(), strokeBackup, bounds);
   applyAlphaLock(activeLayer(), strokeBackup, bounds);
+  updateSmudgeMap(activeLayer(), strokeBackup, bounds);
   if (strokeBackup) recordChange(strokeBackup, bounds);
   strokePointerId = null; strokeBackup = null; lastPt = null;
+  brushOverride = null; clearPenHold();
+}
+
+/* ---- 손가락 = 문지르기 ---- */
+let lastPenAt = 0;
+function palmLike(e) {
+  // 넓게 닿은 손바닥, 또는 펜슬을 방금까지 쓰던 중에 닿은 손은 무시
+  return (e.width && e.width > 44) || performance.now() - lastPenAt < 350;
+}
+function beginFingerSmudge(e) {
+  const rect = inputSurface.getBoundingClientRect();
+  const w = e.width && e.width > 2 ? Math.min(60, e.width) : 22; // 손가락 닿은 폭(브라우저가 알려 줄 때)
+  const px = w * (state.canvasW / rect.width);
+  const scale = Math.max(0.6, Math.max(state.canvasW, state.canvasH) / 1000);
+  FINGER_BRUSH.size = Math.max(4, px * 1.1) / scale;
+  brushOverride = FINGER_BRUSH;
+  beginStroke(e);
+}
+
+/* ---- 펜슬을 멈추고 있으면: 직선·원으로 맞춤 / 처음부터 가만히 누르면 스포이트 ---- */
+const penHold = { timer: null, anchor: null, base: null };
+function clearPenHold() { clearTimeout(penHold.timer); penHold.timer = null; penHold.anchor = null; }
+function watchPenHold(e) {
+  if (!ink.isPen || brushOverride || strokePointerId === null) return;
+  const a = penHold.anchor;
+  if (a && Math.hypot(e.clientX - a.x, e.clientY - a.y) < 3) return; // 아직 멈춰 있음
+  penHold.anchor = { x: e.clientX, y: e.clientY };
+  clearTimeout(penHold.timer);
+  if (ink.snapped) return;
+  const travelCss = ink.travel / ink.cssToCanvas;
+  if (travelCss < 3 && state.pen.longPick !== false) penHold.timer = setTimeout(longPressPick, 550);
+  else if (travelCss > 30 && state.pen.quickShape !== false) penHold.timer = setTimeout(trySnapShape, 600);
+}
+function longPressPick() {
+  if (strokePointerId === null || ink.travel / ink.cssToCanvas >= 3) return;
+  const pt = ink.raw;
+  cancelStroke();
+  const x = Math.round(pt.x), y = Math.round(pt.y);
+  if (x < 0 || y < 0 || x >= state.canvasW || y >= state.canvasH) return;
+  const d = ctx2d(visibleComposite(), true).getImageData(x, y, 1, 1).data;
+  if (d[3] < 8) { showToast('여기에는 칠해진 색이 없습니다.'); return; }
+  const hex = rgbToHex([d[0], d[1], d[2]]);
+  colorState.slot = 'main';
+  setColor(hex, { keepTool: true });
+  showToast(`길게 눌러 색을 골랐습니다 ${hex}`, 1400);
+}
+// 그린 선이 직선·원·타원에 가까우면 반듯한 도형으로 다시 그림
+function fitShape(path, end) {
+  const pts = path.filter((_, i) => i % Math.max(1, Math.floor(path.length / 400)) === 0);
+  if (pts.length < 6) return null;
+  const s = pts[0];
+  let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  const chord = Math.hypot(end.x - s.x, end.y - s.y);
+  // 직선: 시작~끝 직선에서 가장 멀리 벗어난 거리가 작으면
+  if (chord > 0) {
+    let dmax = 0;
+    for (const p of pts) dmax = Math.max(dmax, Math.abs((end.x - s.x) * (s.y - p.y) - (s.x - p.x) * (end.y - s.y)) / chord);
+    if (dmax < Math.max(4 * ink.cssToCanvas, chord * 0.06) && chord > L * 0.85) return { type: 'line', a: { x: s.x, y: s.y }, b: { x: end.x, y: end.y } };
+  }
+  // 원·타원: 거의 닫혀 있고, 중심에서의 (정규화) 거리가 고르면
+  if (chord < L * 0.22 && L > 60 * ink.cssToCanvas) {
+    let mx = 0, my = 0; pts.forEach(p => { mx += p.x; my += p.y; }); mx /= pts.length; my /= pts.length;
+    let sxx = 0, syy = 0, sxy = 0; pts.forEach(p => { const dx = p.x - mx, dy = p.y - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; });
+    sxx /= pts.length; syy /= pts.length; sxy /= pts.length;
+    const tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+    const l1 = tr / 2 + disc, l2 = tr / 2 - disc;
+    const rot = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    let ra = Math.sqrt(2 * l1), rb = Math.sqrt(2 * Math.max(1e-6, l2));
+    const c = Math.cos(-rot), sn = Math.sin(-rot);
+    let err = 0;
+    pts.forEach(p => { const dx = p.x - mx, dy = p.y - my; const u = dx * c - dy * sn, v = dx * sn + dy * c; err += Math.abs(Math.hypot(u / ra, v / rb) - 1); });
+    err /= pts.length;
+    if (err < 0.13) {
+      if (ra / rb < 1.12) { const r = (ra + rb) / 2; ra = rb = r; return { type: 'circle', cx: mx, cy: my, ra, rb, rot: 0, start: Math.atan2(s.y - my, s.x - mx) }; }
+      return { type: 'ellipse', cx: mx, cy: my, ra, rb, rot, start: 0 };
+    }
+  }
+  return null;
+}
+function shapePoints(sh, k) {
+  const out = [];
+  if (sh.type === 'line') {
+    const b = { x: sh.a.x + (sh.b.x - sh.a.x) * k, y: sh.a.y + (sh.b.y - sh.a.y) * k };
+    const n = Math.max(2, Math.ceil(Math.hypot(b.x - sh.a.x, b.y - sh.a.y)));
+    for (let i = 0; i <= n; i++) out.push({ x: sh.a.x + (b.x - sh.a.x) * i / n, y: sh.a.y + (b.y - sh.a.y) * i / n });
+  } else {
+    const ra = sh.ra * k, rb = sh.rb * k, n = Math.max(24, Math.ceil(Math.PI * (ra + rb)));
+    const c = Math.cos(sh.rot), s = Math.sin(sh.rot);
+    for (let i = 0; i <= n; i++) {
+      const t = sh.start + i / n * Math.PI * 2, u = ra * Math.cos(t), v = rb * Math.sin(t);
+      out.push({ x: sh.cx + u * c - v * s, y: sh.cy + u * s + v * c });
+    }
+  }
+  return out;
+}
+function drawSnapped(k) {
+  const sh = ink.snapped; if (!sh) return;
+  drawCtx.save(); drawCtx.globalCompositeOperation = 'copy'; drawCtx.drawImage(strokeBackup, 0, 0); drawCtx.restore();
+  brushCancelStroke();
+  const pts = shapePoints(sh.shape, k);
+  const info = Object.assign({}, ink.info, { pressure: sh.pressure, speed: 0 });
+  brushBeginStroke(pts[0], info);
+  for (let i = 1; i < pts.length; i++) brushMove(pts[i], info);
+}
+function trySnapShape() {
+  if (strokePointerId === null || ink.snapped || !ink.raw) return;
+  const b = brushDef();
+  if (b.action || ['finger', 'smudge', 'waterbrush', 'blur', 'tint', 'salt', 'scatter', 'spatter', 'glitter'].includes(b.eng)) return;
+  const shape = fitShape(ink.path, ink.raw);
+  if (!shape) return;
+  const ps = ink.path.map(p => p.p || 0.5).filter(v => v > 0);
+  const pressure = ps.length ? ps.reduce((a, c) => a + c, 0) / ps.length : 0.5;
+  const anchor = shape.type === 'line' ? shape.a : { x: shape.cx, y: shape.cy };
+  ink.snapped = { shape, pressure, anchor, d0: Math.max(1, Math.hypot(ink.raw.x - anchor.x, ink.raw.y - anchor.y)) };
+  ink.q = [];
+  clearPrediction();
+  drawSnapped(1);
+  showToast(shape.type === 'line' ? '직선으로 맞췄습니다 — 떼지 않고 움직이면 길이·방향 조절' : (shape.type === 'circle' ? '원으로 맞췄습니다 — 떼지 않고 움직이면 크기 조절' : '타원으로 맞췄습니다 — 떼지 않고 움직이면 크기 조절'), 1800);
+}
+// 도형으로 바뀐 뒤 펜을 움직이면: 직선은 끝점을 따라가고, 원은 크기가 바뀜
+let snapRaf = 0;
+function moveSnapped() {
+  const sn = ink.snapped; if (!sn || snapRaf) return;
+  snapRaf = requestAnimationFrame(() => {
+    snapRaf = 0;
+    if (!ink.snapped || strokePointerId === null) return;
+    if (sn.shape.type === 'line') { sn.shape.b = { x: ink.raw.x, y: ink.raw.y }; drawSnapped(1); }
+    else drawSnapped(Math.hypot(ink.raw.x - sn.anchor.x, ink.raw.y - sn.anchor.y) / sn.d0);
+  });
 }
 
 function startPinch() {
@@ -1547,15 +1771,29 @@ function showBrushCursor(e) {
   const d = Math.max(4, brushSize() * mul * (rect.width / state.canvasW));
   brushCursor.style.width = brushCursor.style.height = `${d}px`;
   brushCursor.style.transform = `translate(${e.clientX - vp.left - d / 2}px, ${e.clientY - vp.top - d / 2}px)`;
+  // 펜슬을 화면 위에 띄우면(호버): 닿기 전에 굵기와 색을 미리 보여 줌
+  const hover = e.pointerType === 'pen' && !b.erase;
+  if (hover) {
+    const [r, g, bl] = hexToRgb(typeof inkColor === 'function' ? inkColor(b) : state.color);
+    brushCursor.style.background = `rgba(${r},${g},${bl},${Math.min(0.55, 0.25 + state.brushOpacity * 0.3)})`;
+  } else brushCursor.style.background = 'transparent';
   brushCursor.classList.remove('hidden');
 }
 function hideBrushCursor() { brushCursor.classList.add('hidden'); }
 
 function setPencilOnly(on, silent) {
   state.isPencilOnly = on;
+  const smudge = state.pen.fingerRole !== 'pan';
   $('btnPencilOnly').classList.toggle('active-purple', on);
-  $('pencilOnlyLabel').textContent = on ? '펜슬 전용' : '손가락 허용';
-  if (!silent) showToast(on ? '애플 펜슬로만 그립니다 (손가락은 화면 이동)' : '손가락과 애플 펜슬 모두 그릴 수 있습니다');
+  $('pencilOnlyLabel').textContent = !on ? '손가락: 그리기' : (smudge ? '손가락: 문지르기' : '손가락: 이동');
+  if (!silent) showToast(!on ? '손가락과 애플 펜슬 모두 그릴 수 있습니다' : (smudge ? '펜슬로 그리고, 한 손가락으로 문지르기 · 두 손가락으로 확대·이동' : '펜슬로만 그립니다 (한 손가락은 화면 이동)'));
+}
+// 손가락 버튼: 그리기 → 문지르기 → 이동 → 그리기 …
+function cycleFingerMode() {
+  if (!state.isPencilOnly) { state.pen.fingerRole = 'smudge'; setPencilOnly(true); }
+  else if (state.pen.fingerRole !== 'pan') { state.pen.fingerRole = 'pan'; setPencilOnly(true); }
+  else setPencilOnly(false);
+  saveSettings(); if (typeof syncPenPanel === 'function') syncPenPanel();
 }
 
 canvasViewport.addEventListener('pointerdown', (e) => {
@@ -1574,8 +1812,11 @@ canvasViewport.addEventListener('pointerdown', (e) => {
     }
     if (touches.size > 2) return;
     if (state.isPencilOnly || strokePointerId !== null) {
-      // 펜슬 전용 모드: 한 손가락은 화면 이동. 펜슬로 그리는 중 닿은 손바닥은 무시.
-      if (strokePointerId === null) { panStartCenter = { x: e.clientX, y: e.clientY }; panStartOffset = { x: state.panX, y: state.panY }; }
+      // 펜슬로 그리는 중 닿은 손바닥은 무시.
+      if (strokePointerId !== null) return;
+      // 손가락 = 문지르기: 한 손가락으로 칠한 부분을 문지름 (두 번째 손가락이 닿으면 취소하고 확대·이동)
+      if (state.pen.fingerRole !== 'pan' && e.target === inputSurface && !palmLike(e)) { beginFingerSmudge(e); return; }
+      if (state.pen.fingerRole === 'pan') { panStartCenter = { x: e.clientX, y: e.clientY }; panStartOffset = { x: state.panX, y: state.panY }; }
       return;
     }
     if (e.target === inputSurface) beginStroke(e);
@@ -1583,9 +1824,10 @@ canvasViewport.addEventListener('pointerdown', (e) => {
   }
 
   // 펜슬 / 마우스
+  if (e.pointerType === 'pen') lastPenAt = performance.now();
   if (e.pointerType === 'pen' && state.pen.autoPencil && !state.isPencilOnly) {
     setPencilOnly(true, true);
-    showToast('애플 펜슬을 감지했습니다. 이제 손가락은 화면 이동에 씁니다. (펜 설정에서 끌 수 있음)', 3200);
+    showToast(state.pen.fingerRole !== 'pan' ? '애플 펜슬을 감지했습니다. 이제 한 손가락은 문지르기, 두 손가락은 확대·이동입니다.' : '애플 펜슬을 감지했습니다. 이제 손가락은 화면 이동에 씁니다.', 3400);
   }
   if (e.target !== inputSurface) return;
   if (strokePointerId !== null && touches.has(strokePointerId)) cancelStroke(); // 손가락 획 대신 펜슬 우선
@@ -1593,11 +1835,13 @@ canvasViewport.addEventListener('pointerdown', (e) => {
 });
 
 canvasViewport.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'pen') lastPenAt = performance.now();
   if (e.pointerId === strokePointerId && lastPt) {
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of (events.length ? events : [e])) inputMove(ev);
     lastPt = ink.raw;
-    drawPrediction(e);
+    if (ink.snapped) moveSnapped(); else drawPrediction(e);
+    watchPenHold(e);
     return;
   }
   if (e.pointerType !== 'touch') { if (strokePointerId === null) showBrushCursor(e); return; }
@@ -1625,6 +1869,7 @@ canvasViewport.addEventListener('pointermove', (e) => {
 canvasViewport.addEventListener('pointerleave', hideBrushCursor);
 
 function endPointer(e) {
+  if (e.pointerType === 'pen') lastPenAt = performance.now();
   if (e.pointerId === strokePointerId) finishStroke();
   if (touches.delete(e.pointerId)) {
     if (touches.size < 2) pinchStartDist = 0;
@@ -2076,6 +2321,7 @@ function commitStyleResult(result, style, reapply) {
     L = makeLayer(`🎨 ${style.name}`);
     L.isStyle = true;
     L.ctx.drawImage(result, 0, 0);
+    L.smap = makeSmudgeMap(0.6); // AI 화풍 결과는 물감처럼 적당히 번지게
     // 사진만 바꾼 결과는 맨 아래(내 그림 밑), 그림까지 바꾼 결과는 맨 위
     const idx = state.styleOpt.target === 'photo' ? 0 : state.layers.length;
     insertLayerAt(L, idx);
@@ -2196,7 +2442,7 @@ function initStyleOptions() {
 /* =========================================================================
    14-1. 설정 저장 · 펜 설정 패널
    ========================================================================= */
-const PEN_DEFAULTS = { sensitivity: 50, stabilize: 15, minWidth: 8, resolution: 2400, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true, graphite: true, leadWear: true, layerMix: true };
+const PEN_DEFAULTS = { sensitivity: 50, stabilize: 15, minWidth: 8, resolution: 2400, tilt: true, taper: true, autoPencil: true, gestures: true, cursor: true, graphite: true, leadWear: true, layerMix: true, fingerRole: 'smudge', smudgeStrength: 60, toolCurves: true, quickShape: true, hookTrim: true, longPick: true };
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem('aas-settings') || '{}');
@@ -2244,6 +2490,9 @@ function syncPenPanel() {
   $('penResInfo').textContent = `지금 ${state.canvasW}×${state.canvasH} · 레이어 최대 ${layerMax()}장`;
   $('penTilt').checked = p.tilt; $('penTaper').checked = p.taper; $('penAuto').checked = p.autoPencil;
   $('penGestures').checked = p.gestures; $('penCursor').checked = p.cursor;
+  $('penSmudge').value = p.smudgeStrength ?? 60; $('penSmudgeVal').textContent = p.smudgeStrength ?? 60;
+  document.querySelectorAll('#fingerRoleSeg button').forEach(b => b.classList.toggle('on', b.dataset.role === (p.fingerRole || 'smudge')));
+  $('penQuick').checked = p.quickShape !== false; $('penLongPick').checked = p.longPick !== false; $('penHook').checked = p.hookTrim !== false; $('penToolCurve').checked = p.toolCurves !== false;
   $('penGraphite').checked = p.graphite !== false; $('penWear').checked = p.leadWear !== false; $('penLayerMix').checked = p.layerMix !== false;
   drawPenCurve();
 }
@@ -2270,6 +2519,37 @@ async function changeResolution(res) {
   showToast(`캔버스 해상도를 ${state.canvasW}×${state.canvasH}로 바꿨습니다.`);
 }
 
+/* ---- 화면 테마: 자동(기기 설정) / 밝게 / 어둡게 ---- */
+const THEME_ICONS = {
+  auto: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  dark: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'
+};
+const THEME_NAMES = { auto: '자동 (기기 설정 따라감)', light: '밝게', dark: '어둡게' };
+function getTheme() { try { return localStorage.getItem('aas-theme') || 'auto'; } catch (_) { return 'auto'; } }
+function applyTheme() {
+  const t = getTheme();
+  const dark = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.classList.toggle('dark', dark);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#121317' : '#eef0f5');
+  const ic = $('themeIcon'); if (ic) ic.innerHTML = THEME_ICONS[t];
+  const btn = $('btnTheme'); if (btn) btn.title = `화면 테마: ${THEME_NAMES[t]} — 누를 때마다 바뀜`;
+}
+function initTheme() {
+  applyTheme();
+  if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); (mq.addEventListener ? mq.addEventListener('change', applyTheme) : mq.addListener(applyTheme)); }
+  const btn = $('btnTheme');
+  if (btn) btn.onclick = () => {
+    const order = ['auto', 'light', 'dark'];
+    const next = order[(order.indexOf(getTheme()) + 1) % 3];
+    try { localStorage.setItem('aas-theme', next); } catch (_) {}
+    applyTheme();
+    showToast(`화면 테마: ${THEME_NAMES[next]}`);
+  };
+}
+initTheme();
+
 function initPenPanel() {
   $('btnPenSettings').onclick = () => {
     $('penPanel').classList.toggle('hidden');
@@ -2281,8 +2561,13 @@ function initPenPanel() {
   $('penStab').oninput = (e) => { state.pen.stabilize = Number(e.target.value); $('penStabVal').textContent = e.target.value; saveSettings(); };
   $('penMin').oninput = (e) => { state.pen.minWidth = Number(e.target.value); $('penMinVal').textContent = `${e.target.value}%`; saveSettings(); };
   document.querySelectorAll('#penResSeg button').forEach(b => { b.onclick = () => changeResolution(Number(b.dataset.r)); });
-  [['penTilt', 'tilt'], ['penTaper', 'taper'], ['penAuto', 'autoPencil'], ['penGestures', 'gestures'], ['penCursor', 'cursor'], ['penGraphite', 'graphite'], ['penWear', 'leadWear'], ['penLayerMix', 'layerMix']].forEach(([id, key]) => {
+  [['penTilt', 'tilt'], ['penTaper', 'taper'], ['penAuto', 'autoPencil'], ['penGestures', 'gestures'], ['penCursor', 'cursor'], ['penGraphite', 'graphite'], ['penWear', 'leadWear'], ['penLayerMix', 'layerMix'], ['penQuick', 'quickShape'], ['penLongPick', 'longPick'], ['penHook', 'hookTrim'], ['penToolCurve', 'toolCurves']].forEach(([id, key]) => {
     $(id).onchange = (e) => { state.pen[key] = e.target.checked; saveSettings(); if (key === 'graphite' || key === 'leadWear') renderToolbox(); if (key === 'cursor' && !e.target.checked) hideBrushCursor(); };
+  });
+  $('penSmudge').oninput = (e) => { state.pen.smudgeStrength = +e.target.value; $('penSmudgeVal').textContent = e.target.value; saveSettings(); };
+  document.querySelectorAll('#fingerRoleSeg button').forEach(b => b.onclick = () => {
+    state.pen.fingerRole = b.dataset.role; saveSettings(); syncPenPanel();
+    if (state.isPencilOnly) setPencilOnly(true, true);
   });
   $('penReset').onclick = () => { Object.assign(state.pen, PEN_DEFAULTS); saveSettings(); syncPenPanel(); showToast('펜 설정을 기본값으로 되돌렸습니다.'); };
 
@@ -2397,7 +2682,7 @@ $('btnClearDraw').onclick = () => {
   showToast('그린 선을 모두 지웠습니다. 실행 취소로 되돌릴 수 있습니다.');
 };
 
-$('btnPencilOnly').onclick = () => setPencilOnly(!state.isPencilOnly);
+$('btnPencilOnly').onclick = cycleFingerMode;
 
 // 초안 모드
 function setOutlineMode(on) {

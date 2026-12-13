@@ -13,6 +13,14 @@
   <meta name="apple-mobile-web-app-title" content="아트 스튜디오" />
   <meta name="theme-color" content="#f2f2f7" />
   <link rel="stylesheet" href="app.css" />
+  <script>
+    // 화면 테마(자동/밝게/어둡게)를 그리기 전에 먼저 적용해 깜빡임 방지
+    (function () {
+      var t = 'auto'; try { t = localStorage.getItem('aas-theme') || 'auto'; } catch (e) {}
+      var dark = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.classList.toggle('dark', dark);
+    })();
+  </script>
   <style>
     * {
       box-sizing: border-box;
@@ -86,6 +94,7 @@
       #styleSidebar { position: fixed; right: 0; top: calc(56px + env(safe-area-inset-top)); bottom: 0; z-index: 40; box-shadow: -8px 0 24px rgba(0,0,0,0.16); }
     }
   </style>
+  <link rel="stylesheet" href="theme.css" />
 </head>
 <body class="flex flex-col w-screen overflow-hidden">
 
@@ -93,40 +102,41 @@
   <input type="file" id="styleInput" accept="image/*" class="hidden" />
 
   <!-- 1. 상단 메인 툴바 -->
-  <header class="h-14 bg-white/90 backdrop-blur-md border-b border-black/10 flex items-center px-3 gap-2 z-30 shrink-0">
-    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar w-full py-1">
-      <button id="btnGallery" class="tool-btn" title="내 갤러리">
+  <header class="app-header h-14 flex items-center px-3 gap-2 z-30 shrink-0">
+    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar w-full py-1.5 px-0.5">
+    <div class="tb-group glass">
+      <button id="btnGallery" class="tool-btn compact" title="내 갤러리">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>내 갤러리</span>
       </button>
-      <button id="btnUpload" class="tool-btn" title="사진 촬영 또는 불러오기">
+      <button id="btnUpload" class="tool-btn compact" title="사진 촬영 또는 불러오기">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
         <span>사진/촬영</span>
       </button>
-      <button id="btnSamples" class="tool-btn" title="기본 샘플 사진">
+      <button id="btnSamples" class="tool-btn compact" title="기본 샘플 사진">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
         <span>샘플 사진</span>
       </button>
-
-      <div class="w-px h-6 bg-black/10 mx-0.5 shrink-0"></div>
-
+    </div>
+    <div class="tb-group glass">
       <button id="btnUndo" class="tool-btn px-2.5" title="실행 취소" disabled>
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
       </button>
       <button id="btnRedo" class="tool-btn px-2.5" title="다시 실행" disabled>
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
       </button>
-      <button id="btnPencilOnly" class="tool-btn" title="애플 펜슬 전용 그리기 모드">
+    </div>
+    <div class="tb-group glass">
+      <button id="btnPencilOnly" class="tool-btn compact" title="애플 펜슬 전용 그리기 모드">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
-        <span id="pencilOnlyLabel">손가락 허용</span>
+        <span id="pencilOnlyLabel">손가락: 그리기</span>
       </button>
-      <button id="btnClearDraw" class="tool-btn text-red-600" title="그린 선 모두 지우기">
+      <button id="btnClearDraw" class="tool-btn compact text-red-600" title="그린 선 모두 지우기">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         <span id="clearDrawLabel">선 지우기</span>
       </button>
-
-      <div class="w-px h-6 bg-black/10 mx-0.5 shrink-0"></div>
-
+    </div>
+    <div class="tb-group glass">
       <button id="btnOutline" class="tool-btn" title="사진으로 밑그림(초안) 만들기">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 20c4-4 6-12 10-12s2 8 6 4"/></svg>
         <span>초안 모드</span>
@@ -136,11 +146,11 @@
         <svg id="iconEyeClosed" class="hidden w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
         <span id="bgModeLabel">배경 보임</span>
       </button>
-      <button id="btnGrid" class="tool-btn" title="격자 표시 (누를 때마다 바뀜)">
+      <button id="btnGrid" class="tool-btn compact2" title="격자 표시 (누를 때마다 바뀜)">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/></svg>
         <span id="gridLabel">격자 끔</span>
       </button>
-      <button id="btnCompare" class="tool-btn" title="원본과 변환 결과 좌우 비교" disabled>
+      <button id="btnCompare" class="tool-btn compact" title="원본과 변환 결과 좌우 비교" disabled>
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
         <span>원본 비교</span>
       </button>
@@ -148,17 +158,21 @@
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
         <span>화풍 패널</span>
       </button>
-
+    </div>
       <div class="flex-1 min-w-[8px]"></div>
-
-      <button id="btnSaveProject" class="tool-btn" title="내 갤러리에 저장">
+    <div class="tb-group glass">
+      <button id="btnTheme" class="tool-btn px-2.5" title="화면 테마: 자동(기기 설정 따라감) / 밝게 / 어둡게">
+        <svg id="themeIcon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>
+      </button>
+      <button id="btnSaveProject" class="tool-btn compact2" title="내 갤러리에 저장">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
         <span>임시 저장</span>
       </button>
-      <button id="btnExportPNG" class="tool-btn bg-blue-600 text-white hover:bg-blue-700" title="완성된 그림 저장/공유">
+      <button id="btnExportPNG" class="tool-btn primary" title="완성된 그림 저장/공유">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>그림 저장 ▾</span>
       </button>
+    </div>
     </div>
   </header>
 
@@ -243,7 +257,7 @@
       </div>
 
       <!-- 줌 컨트롤 -->
-      <div class="absolute right-3 top-3 z-20 glass-bar rounded-full px-2 py-1.5 flex items-center gap-1.5 text-xs font-semibold">
+      <div id="zoomBar" class="absolute right-3 top-3 z-20 glass-bar rounded-full px-2 py-1.5 flex items-center gap-1.5 text-xs font-semibold">
         <button id="btnZoomOut" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-base">−</button>
         <button id="btnZoomReset" class="px-2 py-1 rounded-full hover:bg-black/10 font-mono min-w-[52px] text-center" title="100% 원래 크기로">100%</button>
         <button id="btnZoomIn" class="w-7 h-7 rounded-full hover:bg-black/10 flex items-center justify-center text-base">+</button>
@@ -253,16 +267,18 @@
       <!-- 도구함 (두 줄): 윗줄 = 도구 종류, 아랫줄 = 색·굵기·투명도·레이어·펜 설정 -->
       <div id="brushPalette" class="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 glass-bar rounded-2xl px-2.5 py-2 flex flex-col gap-1.5 max-w-[97%]">
         <div id="catBar" class="flex items-center gap-1 overflow-x-auto no-scrollbar"></div>
-        <div class="flex items-center gap-2.5 overflow-x-auto no-scrollbar px-0.5">
+        <div class="flex items-center gap-2.5 px-0.5">
           <button id="activeColorBtn" class="relative w-9 h-9 rounded-full border-2 border-white shrink-0" style="background:#1c1c1e;box-shadow:0 0 0 1px rgba(0,0,0,0.25),0 2px 6px rgba(0,0,0,0.2)" title="색 고르기 (디스크·슬라이더·하모니·중간색·팔레트)">
             <span id="activeSubChip" class="absolute -right-1 -bottom-1 w-4 h-4 rounded-full border-2 border-white" style="background:#ffffff;box-shadow:0 0 0 1px rgba(0,0,0,0.25)" title="보조 색 (누르면 주 색과 바꿈)"></span>
           </button>
+          <div id="swatchScroller" class="flex items-center gap-2.5 overflow-x-auto no-scrollbar flex-1 min-w-0">
           <div class="flex items-center gap-1.5 shrink-0">
-            <span class="text-[11px] text-gray-500 font-medium whitespace-nowrap">최근 색</span>
+            <span class="text-[11px] text-gray-500 font-medium whitespace-nowrap">최근</span>
             <div id="recentSwatches" class="flex items-center gap-1.5"></div>
           </div>
           <div class="w-px h-6 bg-black/10 shrink-0"></div>
           <div id="colorSwatches" class="flex items-center gap-1.5 shrink-0"></div>
+          </div>
           <div class="w-px h-6 bg-black/10 shrink-0"></div>
           <div class="flex items-center gap-2 shrink-0 text-xs">
             <span class="text-gray-500 font-medium">굵기</span>
@@ -274,8 +290,8 @@
             <input type="range" id="brushOpacity" min="10" max="100" value="100" class="w-20" />
           </div>
           <div class="w-px h-6 bg-black/10 shrink-0"></div>
-          <button id="btnLayers" class="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-black/5 text-gray-800 hover:bg-black/10 transition" title="레이어">🗂 <span id="layerBtnLabel">레이어</span></button>
-          <button id="btnPenSettings" class="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-black/5 text-gray-800 hover:bg-black/10 transition" title="필압·손떨림 보정·제스처 설정">⚙️ 펜 설정</button>
+          <button id="btnLayers" class="pill-btn" title="레이어"><svg fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg><span id="layerBtnLabel">레이어</span></button>
+          <button id="btnPenSettings" class="pill-btn" title="필압·손떨림 보정·제스처·화면 설정"><svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>펜 설정</button>
         </div>
       </div>
 
@@ -415,13 +431,33 @@
             </div>
             <div class="text-[11px] text-gray-500">iPad 화면은 실제 픽셀이 2배라, 해상도가 높을수록 가는 선과 확대한 부분이 선명합니다. 높을수록 레이어 수가 줄고(메모리 보호) 필터가 느려집니다.</div>
           </div>
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">손가락 역할 <span class="font-normal text-gray-500">(펜슬을 쓸 때)</span></span></div>
+            <div id="fingerRoleSeg" class="seg w-full">
+              <button data-role="smudge" class="flex-1">한 손가락 = 문지르기</button>
+              <button data-role="pan" class="flex-1">한 손가락 = 화면 이동</button>
+            </div>
+            <div class="text-[11px] text-gray-500 leading-snug">두 손가락은 언제나 확대·이동. 문지르기는 재료마다 다르게 번짐 — 연필·목탄·파스텔·마르기 전 유화는 잘 번지고, 잉크·마커는 거의 안 번짐</div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between"><span class="font-semibold text-gray-800">문지르기 세기</span><span id="penSmudgeVal" class="font-mono text-blue-600">60</span></div>
+            <input type="range" id="penSmudge" min="10" max="100" value="60" class="w-full" />
+            <div class="flex justify-between text-[11px] text-gray-400"><span>살짝 (경계만 풀림)</span><span>세게 (길게 끌림)</span></div>
+          </div>
+          <div class="space-y-2">
+            <div class="font-semibold text-gray-800">펜슬 동작</div>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penQuick" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>멈추면 직선·원으로</b><br/><span class="text-gray-500">선을 긋고 떼지 않은 채 잠깐 멈추면 반듯한 직선·원·타원으로 바뀜. 그대로 움직이면 길이·크기 조절</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penLongPick" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>길게 눌러 색 가져오기</b><br/><span class="text-gray-500">펜슬을 한곳에 0.5초 대고 있으면 그 자리 색을 집음</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penHook" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>획 시작·끝 갈고리 정리</b><br/><span class="text-gray-500">펜을 대고 뗄 때 손목이 튀어 생기는 작은 꺾임을 지움</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penToolCurve" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>도구별 필압 맞춤</b><br/><span class="text-gray-500">연필·파스텔은 부드럽게, 펜·먹은 단단하게 반응 (위 '필압 감도'와 함께 적용)</span></span></label>
+          </div>
           <div class="space-y-2">
             <label class="flex items-start gap-2"><input type="checkbox" id="penTilt" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>기울기 음영</b><br/><span class="text-gray-500">펜슬을 눕히면 연필·색연필·목탄이 옆면처럼 넓고 연하게 칠해짐</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penGraphite" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>연필은 흑연색</b><br/><span class="text-gray-500">연필(2H~8B·샤프)은 고른 색 대신 등급별 실제 흑연색(은회색)으로 그림. 끄면 고른 색으로</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penWear" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>연필심 닳기</b><br/><span class="text-gray-500">많이 그을수록 심이 뭉툭해져 선이 굵고 부드러워짐(무른 B 연필일수록 빨리). 도구함에서 깎기</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penLayerMix" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>색연필 겹치면 섞임</b><br/><span class="text-gray-500">실제 색연필처럼 노랑 위에 파랑을 칠하면 초록이 됨. 끄면 위 색이 덮음</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penTaper" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>획 시작 가늘게</b><br/><span class="text-gray-500">펜·붓이 종이에 닿는 순간처럼 시작 부분을 가늘게</span></span></label>
-            <label class="flex items-start gap-2"><input type="checkbox" id="penAuto" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>펜슬 감지 시 손가락은 화면 이동</b><br/><span class="text-gray-500">손바닥·손가락이 닿아도 선이 그어지지 않음</span></span></label>
+            <label class="flex items-start gap-2"><input type="checkbox" id="penAuto" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>펜슬 감지 시 손가락 역할 바꾸기</b><br/><span class="text-gray-500">펜슬을 쓰면 손가락은 아래 '손가락 역할'대로(문지르기 또는 화면 이동). 손바닥이 닿아도 선이 그어지지 않음</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penGestures" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>탭 제스처</b><br/><span class="text-gray-500">두 손가락 탭 = 실행 취소, 세 손가락 탭 = 다시 실행</span></span></label>
             <label class="flex items-start gap-2"><input type="checkbox" id="penCursor" class="mt-0.5 w-4 h-4 accent-blue-600" /><span><b>브러시 크기 커서</b><br/><span class="text-gray-500">마우스·호버 지원 펜슬을 화면 위에 띄우면 굵기 원 표시</span></span></label>
           </div>

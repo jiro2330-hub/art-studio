@@ -449,7 +449,7 @@ function renderRecentSwatches() {
   if (!wrap) return;
   wrap.innerHTML = '';
   const list = colorState.history.slice(0, 8);
-  if (!list.length) { wrap.innerHTML = '<span class="text-[10px] text-gray-400 whitespace-nowrap">칠하면 여기에 쌓여요</span>'; return; }
+  if (!list.length) { wrap.innerHTML = '<span id="recentHint" class="text-[10px] text-gray-400 whitespace-nowrap">칠하면 여기에 쌓여요</span>'; return; }
   list.forEach(hex => {
     const b = document.createElement('button');
     b.className = 'swatch hover:scale-110';
